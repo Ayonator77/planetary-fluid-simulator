@@ -1,7 +1,7 @@
 {
-  "name": "scientific-engine",
+  "name": "planetary-fluid-simulator",
   "version-string": "0.1.0",
-  "description": "Scientific simulation engine.",
+  "description": "Real-time GPU fluid simulation on procedurally generated planets.",
   "dependencies": [
     "sdl2",
     "glad",

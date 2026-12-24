@@ -1,11 +1,10 @@
-# Scientific Engine (C++ / OpenGL 4.6)
+# Planetary Fluid Simulator (C++ / OpenGL 4.6)
 
 > A real-time procedural planet generator and GPU-accelerated fluid simulator, built from scratch.
 
 I'm Ayodeji. I built this engine because I'm fascinated by the intersection of mathematics, graphics programming, and low-level systems work. Rather than using Unity or Unreal, I wanted to build the rendering pipeline from the ground up — from GLSL shaders and GPU buffer management to procedural geometry, compute-based physics, screen-space fluid rendering, and a custom editor.
 
-<!-- SCREENSHOT: hero shot — planet + lit fluid surface + editor docked. See docs/images/hero.png -->
-![Scientific Engine](docs/images/hero.png)
+![Planetary Fluid Simulator](docs/images/hero.png)
 
 ---
 
@@ -19,7 +18,6 @@ Planets start as an icosahedron defined by the golden ratio φ = (1+√5)/2. The
 
 Terrain is sculpted using **Ridged Multifractal Noise**: 3D Simplex noise is passed through a ridge transform `(1 - |noise|)²` and layered across multiple octaves with frequency doubling and amplitude halving. A weight-feedback loop makes higher elevations accumulate more detail, producing realistic mountain-on-mountain terrain. All generation is seeded for deterministic reproduction. A sea-level floor flattens low elevations into oceans.
 
-<!-- SCREENSHOT: planet close-up showing ridged terrain + Planet Generation panel. See docs/images/planet_terrain.png -->
 ![Procedural terrain](docs/images/planet_terrain.png)
 
 ### GPU Fluid Simulation (SPH)
@@ -29,7 +27,7 @@ A Smoothed Particle Hydrodynamics solver runs entirely on the GPU via OpenGL 4.6
 1. **Spatial Hash Pass** (`sph_hash.comp`) — assigns each particle to a grid cell and writes a `[cellHash, particleIndex]` pair into the indices buffer.
 2. **Bitonic Sort Pass** (`sph_sort.comp`) — sorts those pairs by cell hash on the GPU, driven by the classic `O(n log²n)` bitonic dispatch loop, so particles in the same cell become contiguous in memory.
 3. **Offset Pass** (`sph_offsets.comp`) — builds a per-cell start-offset table so each particle can find its cell's neighbors in `O(1)`.
-4. **Density & Pressure Pass** (`sph_density.comp`) — computes per-particle density using the Poly6 smoothing kernel over the 27 neighboring cells, then derives pressure from the Tait equation of state.
+4. **Density & Pressure Pass** (`sph_density.comp`) — computes per-particle density using the Poly6 smoothing kernel over the 27 neighboring cells, then derives pressure from a linear equation of state, clamping negative values to zero.
 5. **Forces & Integration Pass** (`sph_forces.comp`) — computes pressure-gradient forces (Spiky kernel), viscosity forces (viscosity-kernel Laplacian), and gravity; integrates with semi-implicit Euler. The same ridged-noise function used to build the planet is evaluated here so the fluid **collides against the actual terrain surface**, not just a flat box.
 
 The spatial-hash neighbor search replaces the old `O(N²)` brute-force scan with a grid-based `O(N)` search. Physics is also **sub-stepped** (two micro-steps per frame) for numerical stability under large pressure multipliers.
@@ -44,7 +42,6 @@ Rather than drawing particles as flat dots, the fluid is rendered as a continuou
 2. **Bilateral Blur Pass** (`ssfr_blur.frag`) — an edge-preserving blur smooths the depth field into a coherent surface while keeping silhouette edges crisp.
 3. **Composite Pass** (`ssfr_debug.frag`) — surface normals are reconstructed from the smoothed depth using **adaptive central differences** (which fall back near silhouettes to avoid haloing), then shaded with the scene's dynamic point lights and composited over the planet.
 
-<!-- SCREENSHOT: SSFR liquid surface — show the smooth shaded fluid blob, ideally mid-collision with terrain. See docs/images/ssfr_fluid.png -->
 ![Screen-space fluid rendering](docs/images/ssfr_fluid.png)
 
 ### Lighting & Shading
@@ -63,13 +60,9 @@ An integrated Dear ImGui (docking branch) editor provides a dockable, persistent
 - **Stats bar** — FPS, particle count, RAM, OpenGL version
 
 
-<!-- SCREENSHOT: Scientific Validation panel showing PASS rows + the pressure/radius scatter plot. See docs/images/validation_panel.png -->
 ![Hydrostatic validation](docs/images/validation_panel.png)
 
-<!-- SCREENSHOT: Architecture & Memory Profiler panel (RAM + VRAM + alignment tables). See docs/images/memory_profiler.png -->
-![Memory profiler](docs/images/memory_profiler.png)
 
----
 
 ## Controls
 
@@ -162,8 +155,8 @@ The frame loop executes four phases: **Input → Physics → Render → UI**. Th
 **Prerequisites:** Visual Studio 2026 (MSVC), CMake ≥ 3.20, Git, and vcpkg (with `VCPKG_ROOT` set in your environment)
 
 ```bash
-git clone https://github.com/Ayonator77/Scientific-Engine.git
-cd Scientific-Engine
+git clone https://github.com/Ayonator77/planetary-fluid-simulator.git
+cd planetary-fluid-simulator
 .\run.bat
 ```
 
@@ -187,9 +180,9 @@ The fluid simulation implements the Navier-Stokes equations discretized over par
 W_poly6(r, h) = (315 / 64πh⁹) · (h² - r²)³    for r < h
 ```
 
-**Pressure** (Tait equation of state):
+**Pressure** (linear equation of state, clamped at zero):
 ```
-pᵢ = k · (ρᵢ - ρ₀)
+pᵢ = max(0, k · (ρᵢ - ρ₀))
 ```
 
 **Pressure force** (Spiky kernel gradient):
@@ -241,26 +234,3 @@ This is an active prototype. The planetary generation pipeline, GPU SPH fluid si
 - N-Body orbital mechanics (Verlet/RK4 integration)
 - General relativity visualization experiments
 - Particle LOD and adaptive timestep
-
----
-
-## Screenshots
-
-Drop the following images into [`docs/images/`](docs/images/) (PNG, ideally 1600px+ wide) to populate this README:
-
-| File                              | What to capture |
-|-----------------------------------|-----------------|
-| `docs/images/hero.png`            | The money shot — a planet with the lit fluid surface and the docked editor visible. Use this at the top of the README. |
-| `docs/images/planet_terrain.png`  | A close-up of the planet showing the ridged-mountain terrain, with the **Planet Generation** panel open (so the noise sliders are visible). |
-| `docs/images/ssfr_fluid.png`      | The screen-space fluid surface — capture the smooth, shaded liquid blob mid-fall or mid-collision with the terrain, to show it's a surface and not dots. |
-| `docs/images/editor_overview.png` | The full editor: all panels docked (Planet, Simulation, Lights, Validation, Profiler, Stats bar) around the 3D viewport. |
-| `docs/images/validation_panel.png`| The **Scientific Validation** panel with PASS rows showing and the pressure-vs-radius scatter plot rendered (export + graph a settled sim first). |
-| `docs/images/memory_profiler.png` | The **Architecture & Memory Profiler** panel showing the RAM, VRAM/SSBO footprint, and struct-alignment tables. |
-
-Optional extras worth adding: a short GIF/MP4 of fluid pouring over the terrain (`docs/images/fluid_pour.gif`), and a wireframe vs. shaded comparison of the icosahedron at different subdivision levels.
-
----
-
-## License
-</content>
-</invoke>

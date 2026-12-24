@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ScientificEngine VERSION 0.1.0 LANGUAGES CXX)
+project(PlanetaryFluidSimulator VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,31 +76,31 @@ target_link_libraries(engine_core PUBLIC
 # ---------------------------------------------------------
 # Main Executable
 # ---------------------------------------------------------
-add_executable(ScientificEngine src/main.cpp)
-target_link_libraries(ScientificEngine PRIVATE engine_core)
+add_executable(PlanetaryFluidSimulator src/main.cpp)
+target_link_libraries(PlanetaryFluidSimulator PRIVATE engine_core)
 
-set_target_properties(ScientificEngine PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+set_target_properties(PlanetaryFluidSimulator PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 # Copy runtime DLLs next to the exe (needed on Windows)
-add_custom_command(TARGET ScientificEngine POST_BUILD
+add_custom_command(TARGET PlanetaryFluidSimulator POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        $<TARGET_RUNTIME_DLLS:ScientificEngine>
-        $<TARGET_FILE_DIR:ScientificEngine>
+        $<TARGET_RUNTIME_DLLS:PlanetaryFluidSimulator>
+        $<TARGET_FILE_DIR:PlanetaryFluidSimulator>
     COMMAND_EXPAND_LISTS
 )
 
-add_custom_command(TARGET ScientificEngine POST_BUILD
+add_custom_command(TARGET PlanetaryFluidSimulator POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/assets"
-        "$<TARGET_FILE_DIR:ScientificEngine>/assets"
+        "$<TARGET_FILE_DIR:PlanetaryFluidSimulator>/assets"
 )
 
 # ---------------------------------------------------------
 # Custom Run Target
 # ---------------------------------------------------------
 add_custom_target(run
-    COMMAND $<TARGET_FILE:ScientificEngine>
-    DEPENDS ScientificEngine
+    COMMAND $<TARGET_FILE:PlanetaryFluidSimulator>
+    DEPENDS PlanetaryFluidSimulator
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
