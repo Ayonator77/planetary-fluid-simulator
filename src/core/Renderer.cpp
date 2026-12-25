@@ -42,7 +42,8 @@ void Renderer::DrawScene(Scene& scene, const RenderSettings& settings, float tim
     const auto view = camera.GetViewMatrix();
     const auto projection = camera.GetProjectionMatrix();
     const auto invView = glm::inverse(view);
-    const bool water = scene.GetSphSolver().GetParticleCount() > 0;
+    const bool particles = scene.GetSphSolver().GetParticleCount() > 0;
+    const bool water = particles && !scene.GetWatershed();
 
     glViewport(vp.x, vp.y, vp.z, vp.w);
     glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -70,6 +71,15 @@ void Renderer::DrawScene(Scene& scene, const RenderSettings& settings, float tim
     m_planet.SetMat4("view", view);
     m_planet.SetMat4("projection", projection);
     m_planet.SetVec3("u_eye", glm::vec3(invView[3]));
+    const auto* watershed = scene.GetWatershed();
+    m_planet.SetBool("u_living", watershed != nullptr);
+    if (watershed) {
+        m_planet.SetFloat("u_level",watershed->Level());
+        m_planet.SetFloat("u_coast",watershed->Coast());
+        m_planet.SetFloat("u_fill",watershed->Fraction());
+        m_planet.SetFloat("u_waves",settings.waves);
+        BindTexture(m_planet,"u_rivers",0,watershed->RiverMap());
+    }
     m_planet.SetFloat("u_floor", planet.sea_level);
     m_planet.SetFloat("u_amplitude", planet.amplitude);
     m_planet.SetFloat("u_atmosphere", settings.atmosphere);
@@ -80,7 +90,7 @@ void Renderer::DrawScene(Scene& scene, const RenderSettings& settings, float tim
     scene.GetPlanet()->Draw();
     if (settings.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-    if (water) DrawWater(scene, settings, time, vp);
+    if (particles) DrawWater(scene, settings, time, vp);
     if (settings.showLights) DrawLightBillboard(camera, lights);
 }
 
@@ -110,9 +120,6 @@ void Renderer::DrawWater(Scene& scene, const RenderSettings& settings, float tim
     const float radius = solver.GetParams().smoothing_radius * settings.surfaceRadius;
     const auto projection = camera.GetProjectionMatrix();
 
-    // Front of the liquid, then the sum of visible particle chords.
-    m_surface.Bind();
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     m_depth.Bind();
     m_depth.SetMat4("view", camera.GetViewMatrix());
     m_depth.SetMat4("projection", projection);
@@ -123,6 +130,18 @@ void Renderer::DrawWater(Scene& scene, const RenderSettings& settings, float tim
     m_depth.SetFloat("u_height", float(vp.w));
     m_depth.SetBool("u_thickness", false);
     m_depth.SetBool("u_spray", false);
+    const bool rain = scene.GetWatershed() != nullptr;
+    m_depth.SetBool("u_rain", rain);
+    if (rain) {
+        // In Living Planet, only airborne rain uses particles. The receiving
+        // surface comes from the terrain water budget, even during the storm.
+        DrawSpray(solver);
+        return;
+    }
+
+    // Front of the liquid, then the sum of visible particle chords.
+    m_surface.Bind();
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     BindTexture(m_depth, "u_sceneDepth", 0, m_scene.GetDepthAttachment());
     glBindVertexArray(solver.GetVAO());
     glDrawArrays(GL_POINTS, 0, solver.GetParticleCount());
@@ -177,6 +196,10 @@ void Renderer::DrawWater(Scene& scene, const RenderSettings& settings, float tim
     glActiveTexture(GL_TEXTURE0);
     glDepthFunc(GL_LESS);
 
+    DrawSpray(solver);
+}
+
+void Renderer::DrawSpray(const SphSolver& solver) {
     // Sparse spray has no connected surface. Draw it over the composite with
     // depth testing so it cannot corrupt normals or appear through terrain.
     glEnable(GL_BLEND);

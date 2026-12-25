@@ -57,6 +57,7 @@ add_library(engine_core
     src/core/Framebuffer.cpp
     src/core/Renderer.cpp
     src/geometry/Icosahedron.cpp
+    src/geometry/Watershed.cpp
     src/ui/Editor.cpp
     src/physics/SphSolver.cpp
 )

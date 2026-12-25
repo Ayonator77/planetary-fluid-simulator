@@ -23,12 +23,19 @@ Open the **Cinema** tab and click a sequence, or press its number key. Each sequ
 | `1` | The Great Flood | 45 s | A sphere falls over the north pole and spreads across the planet. |
 | `2` | Water Ring | 28 s | A tilted, rotating belt collapses toward the surface. |
 | `3` | Two Oceans Collide | 32 s | Two mirrored spheres strike opposite sides and send waves toward each other. |
+| `4` | Living Planet | 36 s | Rain fills the basins. River valleys turn green as the camera pulls back to show the continents. |
 
 | Water Ring | Two Oceans Collide |
 | --- | --- |
 | ![Animation of a tilted ring of water that falls inward and breaks on the mountains](docs/images/water-ring.webp) | ![Animation of two drops that land on opposite sides of a planet and flood it from both sides](docs/images/two-oceans.webp) |
 
-Drag the timeline to pause and seek. **Reveal**, **Impact** and **Aftermath** jump to preset shots. Seeking backward reruns the simulation from the start of the drop and can take a moment. Drag or scroll in the viewport to take over the camera. Check **Cinematic camera** to rejoin the path.
+![Living Planet in the final orbit with continents, oceans, rivers and the Cinema controls](docs/images/living_planet.png)
+
+In **Living Planet**, choose **Rain** to watch the storm, **Rivers** to see tributaries up close, or **Final orbit** to inspect the finished planet. The shot ends paused. Drag to orbit and scroll to zoom in.
+
+The particle solver handles the falling rain. A separate water budget increases over the first storm and fills low ground according to the terrain's elevation and area. The final waterline targets about two-thirds ocean coverage. The engine traces drainage paths toward the coast and widens rivers where tributaries join. The channels show the drainage network without simulating currents or erosion. Change the terrain seed for a new coastline and keep **Relief** above zero for river valleys.
+
+Drag the timeline to pause and seek. In the first three sequences, **Reveal**, **Impact** and **Aftermath** jump to preset shots. Seeking backward reruns the simulation from the start of the drop and can take a moment. Drag or scroll in the viewport to take over the camera. Check **Cinematic camera** to rejoin the path.
 
 Starting a sequence replaces the current water and temporarily uses its own physics settings. **Replay** restarts the shot. **Stop** or **Backspace** clears the water and restores manual solver controls. Press **F10** to hide or restore the interface during playback.
 
@@ -72,7 +79,7 @@ Up to eight point lights illuminate both the terrain and the fluid. Animated wav
 
 ![The editor during the Water Ring sequence: the planet on the left, and the Cinema tab with three simulations, a timeline, and camera controls on the right](docs/images/hero.png)
 
-The dockable inspector has four tabs. **Cinema** controls the three preset simulations. **Planet** offers Earthlike, Islands and Alpine presets. Select **Apply terrain** to update the mesh and collisions together. Atmosphere and cloud cover update live. **Water** lets you release rain, a polar block, a sphere, a ring or opposing spheres manually. It also controls particle count, waves, tint, clarity, refraction, visible drop size and solver parameters. **Lights** lets you add, select and edit light sources.
+The dockable inspector has four tabs. **Cinema** controls the four preset simulations. **Planet** offers Earthlike, Islands and Alpine presets. Select **Apply terrain** to update the mesh and collisions together. Atmosphere and cloud cover update live. **Water** lets you release rain, a polar block, a sphere, a ring or opposing spheres manually. It also controls particle count, waves, tint, clarity, refraction, visible drop size and solver parameters. **Lights** lets you add, select and edit light sources.
 
 The toolbar controls playback, speed and spawning. **View** includes layout reset and display toggles. **Tools** provides the memory profiler, GPU state logging, hydrostatic CSV export and a pressure plot from the saved CSV.
 
@@ -97,7 +104,7 @@ The results are for the default rain of 32,768 particles after 43 simulated seco
 | Scroll wheel      | Zoom in / out                                     |
 | Left-click        | Pick a light (ray-cast)                           |
 | Hold `G` and move | Reposition the selected light over the viewport   |
-| `1` / `2` / `3`   | Play a cinematic sequence                         |
+| `1` / `2` / `3` / `4` | Play a cinematic sequence                         |
 | `Backspace`       | Stop the sequence and clear the water             |
 | `Space`           | Release the selected manual formation             |
 | `P` / `N`         | Pause or resume / step once while paused          |
@@ -121,7 +128,7 @@ Application (main loop owner)
 ├── Renderer            — draws the sky, planet, water, and lights
 │   └── Framebuffer[]   — off-screen targets for the SSFR passes
 ├── Editor              — ImGui lifecycle + all UI panels
-├── Cinematic           — the three sequences: timing, camera path, and seeking
+├── Cinematic           — timing, camera paths and seeking for four sequences
 └── Scene               — owns all world state
     ├── Camera          — orbital (spherical coordinates)
     ├── Icosahedron     — procedural planet mesh
@@ -207,7 +214,7 @@ cmake --build build/msvc --config Debug --target run
 .\test.bat
 ```
 
-The seven tests cover the spatial hash, the mesh, the drop shapes, the renderer, the editor controls, and the cinematic sequences. They need a GPU with OpenGL 4.6. Run `run.bat` once first, because it configures the build.
+The eight tests cover the spatial hash, the mesh, the drop shapes, the renderer, the editor controls, and the cinematic sequences. They need a GPU with OpenGL 4.6. Run `run.bat` once first, because it configures the build.
 
 ---
 
@@ -258,7 +265,7 @@ This is an active prototype. The planetary generation pipeline, GPU SPH fluid si
 - GPU-accelerated SPH fluid simulation (multi-pass compute pipeline)
 - Neighbor search with a spatial hash and a GPU bitonic sort
 - Fluid-vs-terrain collision against the procedural planet surface
-- Three cinematic sequences with a keyframed camera, slow motion, and a timeline
+- Four cinematic sequences with a keyframed camera, slow motion, and a timeline
 - Five water formations: rain, block, sphere, ring, and opposing spheres
 - Sub-stepped semi-implicit Euler integration for stability
 - Screen-space fluid rendering with refraction, depth-based absorption, foam, and spray

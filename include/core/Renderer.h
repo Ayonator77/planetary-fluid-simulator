@@ -15,6 +15,7 @@ public:
 
 private:
     void Fullscreen() const;
+    void DrawSpray(const SphSolver& solver);
     void DrawLightBillboard(const Camera& camera, const std::vector<PointLight>& lights);
     void DrawWater(Scene& scene, const RenderSettings& settings, float time, const glm::ivec4& viewport);
 

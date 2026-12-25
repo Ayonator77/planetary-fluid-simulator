@@ -18,6 +18,7 @@ public:
                            float seaLevel = 0.05f, uint32_t seed = 0);
 
   void Draw() const;
+  float Elevation(unsigned i) const { return m_normals.at(i).w; }
   const std::vector<glm::vec3>& GetVertices() const { return m_vertices; }
   const std::vector<unsigned int>& GetIndices() const { return m_indices; }
 

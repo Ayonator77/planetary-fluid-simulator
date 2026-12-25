@@ -1,7 +1,7 @@
 #pragma once
 #include "core/Scene.h"
 
-enum class Film { None, Flood, Ring, Collision };
+enum class Film { None, Flood, Ring, Collision, LivingPlanet };
 
 struct FilmInfo {
     const char* title;

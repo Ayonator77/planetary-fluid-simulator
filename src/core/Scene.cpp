@@ -15,7 +15,13 @@ Scene::Scene(int viewportWidth, int viewportHeight) : m_camera(viewportWidth, vi
     RegeneratePlanet();
 }
 
+void Scene::EnableWatershed(bool enabled) {
+    if (!enabled) m_watershed.reset();
+    else if (!m_watershed) m_watershed = std::make_unique<Watershed>(*m_planet);
+}
+
 void Scene::RegeneratePlanet() {
+    m_watershed.reset();
     m_planet = std::make_unique<Icosahedron>();
     m_planet->Subdivide(m_planet_params.subdivisions);
     m_planet->ApplyTerrainNoise(m_planet_params.amplitude, m_planet_params.frequency, 

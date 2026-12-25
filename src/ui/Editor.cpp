@@ -108,6 +108,7 @@ EditorOutput Editor::OnRender(PlanetParams& planet, SphSolver& solver,
         if (pressed(ImGuiKey_1)) out.play = Film::Flood;
         if (pressed(ImGuiKey_2)) out.play = Film::Ring;
         if (pressed(ImGuiKey_3)) out.play = Film::Collision;
+        if (pressed(ImGuiKey_4)) out.play = Film::LivingPlanet;
         out.stop = cinema.Active() && pressed(ImGuiKey_Backspace);
         out.step = m_paused && pressed(ImGuiKey_N);
         out.reset_camera = pressed(ImGuiKey_R);
@@ -249,8 +250,9 @@ void Editor::RenderToolbar(EditorOutput& out, RenderSettings& settings, int coun
 
 void Editor::RenderCinema(Cinematic& cinema, EditorOutput& out) {
     Section("Play a simulation");
-    const char* captions[] = {"One sphere over the pole", "A rotating belt falls inward", "Two opposing wave fronts"};
-    for (int i = 0; i < 3; ++i) {
+    const char* captions[] = {"One sphere over the pole", "A rotating belt falls inward", "Two opposing wave fronts",
+                              "Rain, rivers and oceans"};
+    for (int i = 0; i < 4; ++i) {
         Film film = static_cast<Film>(i+1);
         const auto& f = Cinematic::Info(film);
         auto p = ImGui::GetCursorScreenPos();
@@ -268,6 +270,11 @@ void Editor::RenderCinema(Cinematic& cinema, EditorOutput& out) {
         d->AddCircleFilled({c.x-3,c.y+3},11,IM_COL32(22,57,88,255),32);
         if (film == Film::Ring) d->AddEllipse(c,24,7,col,-.44f,40,2.5f);
         else if (film == Film::Flood) d->AddCircleFilled({c.x,c.y-21},6,col);
+        else if (film == Film::LivingPlanet) {
+            d->AddCircleFilled({c.x-5,c.y-4},6,IM_COL32(121,205,149,255));
+            d->AddCircleFilled({c.x+4,c.y+5},5,IM_COL32(181,215,131,255));
+            d->AddCircle(c,15,col,36,1.4f);
+        }
         else for (int sign : {-1,1}) d->AddCircleFilled({c.x+sign*20,c.y},5,col);
         d->AddText({p.x+65,p.y+12},ImGui::GetColorU32(ImGuiCol_Text),f.title);
         d->AddText({p.x+65,p.y+37},IM_COL32(175,203,221,255),captions[i]);
@@ -292,11 +299,12 @@ void Editor::RenderCinema(Cinematic& cinema, EditorOutput& out) {
             out.seek = cursor;
             m_paused = true;
         }
-        if (ImGui::Button("Reveal")) out.seek = f.release;
+        bool living = cinema.Current() == Film::LivingPlanet;
+        if (ImGui::Button(living ? "Rain" : "Reveal")) out.seek = f.release;
         ImGui::SameLine();
-        if (ImGui::Button("Impact")) out.seek = f.impact;
+        if (ImGui::Button(living ? "Rivers" : "Impact")) out.seek = living ? f.settle : f.impact;
         ImGui::SameLine();
-        if (ImGui::Button("Aftermath")) out.seek = f.settle;
+        if (ImGui::Button(living ? "Final orbit" : "Aftermath")) out.seek = living ? f.duration : f.settle;
         ImGui::Spacing();
         ImGui::Checkbox("Cinematic camera", &cinema.followCamera);
         if (PrimaryButton("Replay",ImGui::GetContentRegionAvail().x*.5f)) out.play = cinema.Current();
@@ -304,7 +312,7 @@ void Editor::RenderCinema(Cinematic& cinema, EditorOutput& out) {
         if (ImGui::Button("Stop", {-1,0})) out.stop = true;
     }
     Section("Controls");
-    ImGui::TextDisabled("1   2   3      Play a sequence");
+    ImGui::TextDisabled("1   2   3   4   Play a sequence");
     ImGui::TextDisabled("P               Pause or resume");
     ImGui::TextDisabled("N               Step while paused");
     ImGui::TextDisabled("F10            Hide or show editor");

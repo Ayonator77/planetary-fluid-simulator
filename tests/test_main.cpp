@@ -208,6 +208,7 @@ TEST(EditorControls, PlaybackAndViewport) {
     EXPECT_EQ(press(ImGuiKey_1).play,Film::Flood);
     EXPECT_EQ(press(ImGuiKey_2).play,Film::Ring);
     EXPECT_EQ(press(ImGuiKey_3).play,Film::Collision);
+    EXPECT_EQ(press(ImGuiKey_4).play,Film::LivingPlanet);
     EXPECT_TRUE(press(ImGuiKey_P).paused);
     EXPECT_TRUE(press(ImGuiKey_N).step);
     EXPECT_FALSE(press(ImGuiKey_P).paused);
@@ -280,6 +281,63 @@ TEST(Cinematics, FormationsAndPlayback) {
     EXPECT_EQ(solver.GetParams().spawn_count,5432);
     EXPECT_FLOAT_EQ(solver.GetParams().gravity,-3.f);
     EXPECT_EQ(glGetError(),GL_NO_ERROR);
+}
+
+TEST(Cinematics, LivingPlanetWaterCycle) {
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    Scene scene(640,480);
+    Renderer renderer(640,480);
+    RenderSettings settings;
+    Cinematic cinema;
+    auto& solver = scene.GetSphSolver();
+    ASSERT_EQ(scene.GetWatershed(),nullptr);
+    cinema.Play(scene,Film::LivingPlanet);
+    const auto& f = Cinematic::Info(cinema.Current());
+    const auto* water = scene.GetWatershed();
+    ASSERT_NE(water,nullptr);
+    EXPECT_FLOAT_EQ(water->Fraction(),0.f);
+    EXPECT_EQ(solver.GetParticleCount(),0);
+    EXPECT_GT(water->ChannelCount(),0u);
+    const auto map = water->RiverMap();
+    EXPECT_TRUE(glIsTexture(map));
+    const float dry = water->Level();
+
+    auto seek = [&](float t) {
+        cinema.Seek(t);
+        for (int i=0; i<32 && cinema.Seeking(); ++i) cinema.Advance(scene,0);
+        ASSERT_FALSE(cinema.Seeking());
+        cinema.FrameCamera(scene.GetCamera(),640.f/480);
+        renderer.DrawScene(scene,settings,cinema.Time(),{0,0,640,480});
+        EXPECT_EQ(glGetError(),GL_NO_ERROR);
+    };
+    seek(f.impact);
+    EXPECT_GT(solver.GetParticleCount(),0);
+    const float rising = water->Level();
+    EXPECT_GT(rising,dry);
+    EXPECT_LT(rising,water->Coast());
+    seek(f.duration);
+    EXPECT_TRUE(cinema.Finished());
+    EXPECT_EQ(solver.GetParticleCount(),0);
+    EXPECT_FLOAT_EQ(water->Fraction(),1.f);
+    EXPECT_FLOAT_EQ(water->Level(),water->Coast());
+    const auto& terrain = *scene.GetPlanet();
+    const auto count = terrain.GetVertices().size();
+    unsigned ocean = 0;
+    for (unsigned i=0; i<count; ++i) {
+        if (terrain.Elevation(i)<water->Level()) ++ocean;
+    }
+    EXPECT_NEAR(float(ocean)/count,.665f,.035f);
+
+    seek(0);
+    EXPECT_EQ(solver.GetParticleCount(),0);
+    EXPECT_FLOAT_EQ(water->Fraction(),0.f);
+    EXPECT_FLOAT_EQ(water->Level(),dry);
+    seek(f.impact);
+    EXPECT_FLOAT_EQ(water->Level(),rising);
+    cinema.Play(scene,Film::Ring);
+    EXPECT_EQ(scene.GetWatershed(),nullptr);
+    EXPECT_FALSE(glIsTexture(map));
+    cinema.Stop(scene);
 }
 
 int main(int argc, char **argv) {

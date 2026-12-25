@@ -9,7 +9,8 @@ constexpr FilmInfo films[] = {
     {"", WaterShape::Rain, 0,0,0,0,0,0},
     {"The Great Flood", WaterShape::Sphere, 5,10,15,20,30,45},
     {"Water Ring", WaterShape::Ring, 2,5,12,16,21,28},
-    {"Two Oceans Collide", WaterShape::Opposing, 3,7,11,17,23,32}
+    {"Two Oceans Collide", WaterShape::Opposing, 3,7,11,17,23,32},
+    {"Living Planet", WaterShape::Rain, 3,6,11,17,26,36}
 };
 
 // Seven beats shared by the camera path and the time remapping curve.
@@ -21,6 +22,15 @@ using Path = std::array<Beat,7>;
 
 Path MakePath(Film film) {
     const auto& f = Cinematic::Info(film);
+    if (film == Film::LivingPlanet) return {{
+        {0,          0,    {-67,  8, 4.35,0}},
+        {f.reveal,   0,    {-53, 14, 4.05,0}},
+        {f.release,  .19f, {-41, 25, 3.85,0}},
+        {f.impact,   .42f, {-19, 32, 3.40,0}},
+        {f.flow,     .75f, {  4, 28, 2.86,0}},
+        {f.settle,   .75f, { 17,  8, 2.19,0}},
+        {f.duration, .75f, { 41, 14, 3.55,0}}
+    }};
     if (film == Film::Ring) return {{
         {0,         0,    {-56,  9, 4.2,0}},
         {f.reveal,  0,    {-33, 15, 5.7,0}},
@@ -65,6 +75,10 @@ const char* Cinematic::Phase() const {
     if (!Active()) return "Ready";
     if (Seeking()) return "Seeking";
     if (Finished()) return "Complete";
+    if (m_film == Film::LivingPlanet) {
+        const char* phases[] = {"Dry land", "First rain", "Runoff", "Rising seas", "River valleys", "Blue planet"};
+        return phases[Segment(MakePath(m_film),m_time)];
+    }
     const char* labels[] = {"Orbit", "Reveal", "Descent", "Impact", "Surge", "Aftermath"};
     return labels[Segment(MakePath(m_film),m_time)];
 }
@@ -83,11 +97,18 @@ void Cinematic::Play(Scene& scene, Film film) {
     solver.Clear();
     solver.GetParams() = SphParams{};
     solver.GetParams().shape = Info(film).shape;
+    scene.EnableWatershed(film == Film::LivingPlanet);
+    if (auto* water = scene.GetWatershed()) {
+        water->Fill(0);
+        solver.GetParams().spawn_count = 18000;
+        solver.GetParams().smoothing_radius = .030f;
+    }
 }
 
 void Cinematic::Stop(Scene& scene) {
     if (!Active()) return;
     auto& solver = scene.GetSphSolver();
+    scene.EnableWatershed(false);
     solver.GetParams() = m_manual;
     solver.Clear();
     solver.opacity = solver.interpolation = 1;
@@ -107,7 +128,12 @@ void Cinematic::Advance(Scene& scene, float seconds) {
     const auto& f = Info(m_film);
     if (!m_seeking) m_time = std::min(f.duration, m_time + seconds);
     auto& solver = scene.GetSphSolver();
-    if (m_time < f.reveal) {
+    if (auto* water = scene.GetWatershed()) {
+        // Rain is simulated in the foreground. The long-term water budget is
+        // evaluated directly at the playhead, including on backwards seeks.
+        water->Fill(glm::smoothstep(f.release, f.settle, m_time));
+    }
+    if (m_time < f.reveal || (m_film == Film::LivingPlanet && m_time >= f.flow)) {
         solver.Clear();
         m_ticks = 0;
         m_seeking = false;
@@ -119,7 +145,7 @@ void Cinematic::Advance(Scene& scene, float seconds) {
     float steps = glm::mix(path[i].physics, path[i+1].physics, t) / tick;
     int target = int(std::ceil(steps));
     if (target < m_ticks || !solver.GetParticleCount()) {
-        solver.GetParams().target_density = 24500.f;
+        if (!scene.GetWatershed()) solver.GetParams().target_density = 24500.f;
         solver.Reset(scene.GetPlanetParams());
         m_ticks = 0;
     }
@@ -130,7 +156,7 @@ void Cinematic::Advance(Scene& scene, float seconds) {
         // ocean density at contact so pressure drives the spreading wave.
         float contact = path[3].physics;
         auto& params = solver.GetParams();
-        params.target_density = glm::mix(24500.f, SphParams{}.target_density,
+        if (!scene.GetWatershed()) params.target_density = glm::mix(24500.f, SphParams{}.target_density,
                                         glm::smoothstep(contact-.07f,contact+.15f,m_ticks*tick));
         solver.Update(tick, scene.GetPlanetParams());
         ++m_ticks;
@@ -138,6 +164,7 @@ void Cinematic::Advance(Scene& scene, float seconds) {
     m_seeking = m_ticks < target;
     solver.interpolation = m_seeking ? 1.0f : 1.0f - (target - steps);
     solver.opacity = glm::smoothstep(f.reveal, f.reveal+1.1f, m_time);
+    if (scene.GetWatershed()) solver.opacity *= 1.0f-glm::smoothstep(f.impact, f.flow, m_time);
 }
 
 void Cinematic::FrameCamera(Camera& camera, float aspect) const {

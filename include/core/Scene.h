@@ -1,5 +1,6 @@
 #pragma once
 #include "core/Camera.h"
+#include "geometry/Watershed.h"
 #include "geometry/Icosahedron.h"
 #include "core/PlanetParams.h"
 #include "core/PointLight.h"
@@ -13,6 +14,8 @@ public:
     ~Scene() = default;
 
     void RegeneratePlanet();
+    void EnableWatershed(bool enabled);
+    Watershed* GetWatershed() const { return m_watershed.get(); }
 
     //Interaction
     void PickLight(float ndcX, float ndcY);
@@ -28,6 +31,7 @@ public:
 
 private:
     Camera m_camera;
+    std::unique_ptr<Watershed> m_watershed;
     PlanetParams m_planet_params;
     std::vector<PointLight> m_lights;
     std::unique_ptr<Icosahedron> m_planet;
