@@ -2,67 +2,92 @@
 
 > A real-time procedural planet generator and GPU-accelerated fluid simulator, built from scratch.
 
-I'm Ayodeji. I built this engine because I'm fascinated by the intersection of mathematics, graphics programming, and low-level systems work. Rather than using Unity or Unreal, I wanted to build the rendering pipeline from the ground up — from GLSL shaders and GPU buffer management to procedural geometry, compute-based physics, screen-space fluid rendering, and a custom editor.
+I'm Ayodeji. I built this engine because I'm fascinated by the intersection of mathematics, graphics programming, and low-level systems work. Rather than using Unity or Unreal, I wanted to build the rendering pipeline from the ground up: GLSL shaders, GPU buffer management, procedural geometry, compute-based physics, screen-space fluid rendering, and a custom editor.
 
-![Planetary Fluid Simulator](docs/images/hero.png)
+![Animation of The Great Flood: a large drop of water falls on the north pole of a dry planet, spreads over the mountains, and becomes an ocean](docs/images/great-flood.webp)
+
+With 32,768 particles, the editor runs at about 230 frames per second in a 1600 × 1000 window on an NVIDIA RTX 3080 (Release build).
 
 ---
 
 ## What It Does
 
-The engine generates procedural planets and runs a Smoothed Particle Hydrodynamics (SPH) fluid simulation on the GPU, with the fluid colliding against the planet's terrain — all in real-time inside an interactive editor.
+The engine generates procedural planets and runs a Smoothed Particle Hydrodynamics (SPH) fluid simulation on the GPU. The fluid collides with the planet's terrain, and everything runs in real time inside an interactive editor.
+
+### Cinematic simulations
+
+Open the **Cinema** tab and click a sequence, or press its number key. Each sequence starts dry on the current terrain. The camera follows a keyframed orbit, and the particle solver advances in fixed 8 ms steps with slower playback at impact.
+
+| Key | Sequence | Duration | Action |
+| --- | --- | --- | --- |
+| `1` | The Great Flood | 45 s | A sphere falls over the north pole and spreads across the planet. |
+| `2` | Water Ring | 28 s | A tilted, rotating belt collapses toward the surface. |
+| `3` | Two Oceans Collide | 32 s | Two mirrored spheres strike opposite sides and send waves toward each other. |
+
+| Water Ring | Two Oceans Collide |
+| --- | --- |
+| ![Animation of a tilted ring of water that falls inward and breaks on the mountains](docs/images/water-ring.webp) | ![Animation of two drops that land on opposite sides of a planet and flood it from both sides](docs/images/two-oceans.webp) |
+
+Drag the timeline to pause and seek. **Reveal**, **Impact** and **Aftermath** jump to preset shots. Seeking backward reruns the simulation from the start of the drop and can take a moment. Drag or scroll in the viewport to take over the camera. Check **Cinematic camera** to rejoin the path.
+
+Starting a sequence replaces the current water and temporarily uses its own physics settings. **Replay** restarts the shot. **Stop** or **Backspace** clears the water and restores manual solver controls. Press **F10** to hide or restore the interface during playback.
 
 ### Procedural Planet Generation
 
 Planets start as an icosahedron defined by the golden ratio φ = (1+√5)/2. The 12 base vertices are subdivided using edge-midpoint caching — each pass splits every triangle into four by inserting normalized midpoints on each edge, projecting them onto the unit sphere. At subdivision level 6, this produces 81,920 triangles and 40,962 vertices.
 
-Terrain is sculpted using **Ridged Multifractal Noise**: 3D Simplex noise is passed through a ridge transform `(1 - |noise|)²` and layered across multiple octaves with frequency doubling and amplitude halving. A weight-feedback loop makes higher elevations accumulate more detail, producing realistic mountain-on-mountain terrain. All generation is seeded for deterministic reproduction. A sea-level floor flattens low elevations into oceans.
+A broad simplex noise field shapes continents. Ridged multifractal noise adds ranges of mountains with finer ridges at higher elevations. The basin floor sets the minimum terrain elevation. Basins start dry, with soil and grass visible. Slope, elevation and latitude influence vegetation, exposed rock and snow. The terrain formula changed with the addition of continents, so seeds produce different landscapes from earlier versions.
 
 ![Procedural terrain](docs/images/planet_terrain.png)
 
 ### GPU Fluid Simulation (SPH)
 
-A Smoothed Particle Hydrodynamics solver runs entirely on the GPU via OpenGL 4.6 compute shaders. Tens of thousands of particles (spawnable up to 60,000) simulate incompressible fluid dynamics through a multi-pass pipeline executed every frame:
+A Smoothed Particle Hydrodynamics solver runs entirely on the GPU via OpenGL 4.6 compute shaders. Up to 60,000 particles simulate a weakly compressible fluid. Every step runs five compute shaders:
 
 1. **Spatial Hash Pass** (`sph_hash.comp`) — assigns each particle to a grid cell and writes a `[cellHash, particleIndex]` pair into the indices buffer.
 2. **Bitonic Sort Pass** (`sph_sort.comp`) — sorts those pairs by cell hash on the GPU, driven by the classic `O(n log²n)` bitonic dispatch loop, so particles in the same cell become contiguous in memory.
 3. **Offset Pass** (`sph_offsets.comp`) — builds a per-cell start-offset table so each particle can find its cell's neighbors in `O(1)`.
 4. **Density & Pressure Pass** (`sph_density.comp`) — computes per-particle density using the Poly6 smoothing kernel over the 27 neighboring cells, then derives pressure from a linear equation of state, clamping negative values to zero.
-5. **Forces & Integration Pass** (`sph_forces.comp`) — computes pressure-gradient forces (Spiky kernel), viscosity forces (viscosity-kernel Laplacian), and gravity; integrates with semi-implicit Euler. The same ridged-noise function used to build the planet is evaluated here so the fluid **collides against the actual terrain surface**, not just a flat box.
+5. **Forces and integration** (`sph_forces.comp`) first calculates pressure, viscosity and gravity for all particles. A second dispatch updates velocities and positions and resolves collisions against the procedural terrain.
 
-The spatial-hash neighbor search replaces the old `O(N²)` brute-force scan with a grid-based `O(N)` search. Physics is also **sub-stepped** (two micro-steps per frame) for numerical stability under large pressure multipliers.
+The solver rebuilds its spatial index for each step of up to 8 ms so that fast-moving particles find neighbors in their current cells.
 
-The particle buffer lives in a single SSBO that is dual-bound as both a compute storage buffer and a vertex attribute buffer — the renderer reads directly from the same VRAM the compute shaders write to, with zero CPU readback.
+The particle buffer lives in a single SSBO that is bound as both a compute storage buffer and a vertex attribute buffer. The renderer reads the same GPU memory that the compute shaders write, so no particle data returns to the CPU.
 
 ### Screen-Space Fluid Rendering (SSFR)
 
-Rather than drawing particles as flat dots, the fluid is rendered as a continuous liquid surface using a screen-space, multi-pass technique:
+The planet starts dry. Press **Space** or **Drop water** to release 32,768 particles at staggered heights around the planet. Gravity pulls the rain inward and water collects on both hemispheres. For a localized splash, select **Water > Next drop > Polar block** before releasing water. Each drop replaces the previous simulation. **Clear** removes the liquid and reveals the dry terrain.
 
-1. **Depth Pass** (`ssfr_depth.*`) — particles are splatted as spheres into an off-screen framebuffer, writing eye-space depth.
-2. **Bilateral Blur Pass** (`ssfr_blur.frag`) — an edge-preserving blur smooths the depth field into a coherent surface while keeping silhouette edges crisp.
-3. **Composite Pass** (`ssfr_debug.frag`) — surface normals are reconstructed from the smoothed depth using **adaptive central differences** (which fall back near silhouettes to avoid haloing), then shaded with the scene's dynamic point lights and composited over the planet.
+1. **Depth and thickness** (`ssfr_depth.*`) render particle spheres at the current viewport scale. Sparse droplets render as fine spray. One pass captures the front surface and another accumulates visible thickness and weighted particle height, clipped at the terrain.
+2. **Bilateral blur** (`ssfr_blur.frag`) smooths depth horizontally and vertically, preserving isolated droplets.
+3. **Composite** (`ssfr_debug.frag`) reconstructs normals from neighboring depths. Connected pools use the local mean waterline to smooth particle outlines. Waves perturb the surface normals. Water refracts the scene behind it, absorbs light depending on depth and reflects more sky at grazing angles. Thickness, foam and sky reflection are visual approximations. Fast-moving water near terrain creates whitewater. Sparse spray renders separately with depth testing.
 
 ![Screen-space fluid rendering](docs/images/ssfr_fluid.png)
 
 ### Lighting & Shading
 
-Lambertian diffuse shading with inverse-square attenuation supports up to 8 dynamic point lights, applied to both the planet and the fluid surface. Lights are rendered as GPU point sprites with circular billboard fragment shading and selection-ring overlays. They are pickable via mouse ray-casting (ray-sphere intersection in NDC → world space) and draggable along the camera's view-plane axes.
+Up to eight point lights illuminate both the terrain and the fluid. Animated wave highlights, drifting cloud patterns and a blue atmospheric glow follow the planet as you orbit. The star field stays fixed in world space.
 
 ### Editor
 
-An integrated Dear ImGui (docking branch) editor provides a dockable, persistent multi-panel workspace:
+![The editor during the Water Ring sequence: the planet on the left, and the Cinema tab with three simulations, a timeline, and camera controls on the right](docs/images/hero.png)
 
-- **Planet Generation** — seed (with randomizer), subdivision level, noise amplitude/frequency/octaves, sea level
-- **Simulation** — particle spawn count, smoothing radius, target density, pressure, viscosity, gravity; drop-water trigger; GPU state console dump; CSV export
-- **Lights** — add/remove/select lights, drag position, color picker, intensity
-- **Scientific Validation: Hydrostatic Equilibrium** — verifies the settled fluid against physics: global kinetic decay, peak velocity, and a Pearson-correlation monotonicity check on the pressure-vs-radius profile, with a live scatter plot
-- **Architecture & Memory Profiler** — live process RAM (working set / peak / committed), `std430` struct-alignment checks, per-SSBO VRAM footprint, and CPU staging-heap addresses
-- **Stats bar** — FPS, particle count, RAM, OpenGL version
+The dockable inspector has four tabs. **Cinema** controls the three preset simulations. **Planet** offers Earthlike, Islands and Alpine presets. Select **Apply terrain** to update the mesh and collisions together. Atmosphere and cloud cover update live. **Water** lets you release rain, a polar block, a sphere, a ring or opposing spheres manually. It also controls particle count, waves, tint, clarity, refraction, visible drop size and solver parameters. **Lights** lets you add, select and edit light sources.
 
+The toolbar controls playback, speed and spawning. **View** includes layout reset and display toggles. **Tools** provides the memory profiler, GPU state logging, hydrostatic CSV export and a pressure plot from the saved CSV.
 
-![Hydrostatic validation](docs/images/validation_panel.png)
+### Physics checks
 
+Water at rest should be almost still, and its pressure should rise toward the planet's core. To check a simulation, let the water settle, select **Tools > Export hydrostatic CSV**, and then select **Tools > Graph saved CSV**. The panel tests two values and plots the pressure of every particle.
 
+![The validation panel with two passing checks above a plot of pressure against radius, where pressure falls steadily from the seabed to the surface](docs/images/validation_panel.png)
+
+| Check | Passes when | Result |
+| --- | --- | --- |
+| Average speed | Below 0.1 units per second | 0.018 |
+| Correlation between pressure and radius (Pearson r) | -0.50 or lower | -0.954 |
+
+The results are for the default rain of 32,768 particles after 43 simulated seconds. Uneven terrain keeps the correlation from reaching a perfect -1.
 
 ## Controls
 
@@ -71,10 +96,17 @@ An integrated Dear ImGui (docking branch) editor provides a dockable, persistent
 | Left-drag         | Orbit camera                                      |
 | Scroll wheel      | Zoom in / out                                     |
 | Left-click        | Pick a light (ray-cast)                           |
-| `G` + drag        | Move the selected light along the view plane      |
+| Hold `G` and move | Reposition the selected light over the viewport   |
+| `1` / `2` / `3`   | Play a cinematic sequence                         |
+| `Backspace`       | Stop the sequence and clear the water             |
+| `Space`           | Release the selected manual formation             |
+| `P` / `N`         | Pause or resume / step once while paused          |
+| `R` / `F`         | Reset the camera / view the drop from above       |
+| `F1`              | Toggle wireframe                                  |
+| `F10`             | Hide or restore the editor                        |
 | `F11`             | Toggle borderless fullscreen                      |
 | `Esc`             | Quit                                              |
-| Drop Water button | Spawn / reset the fluid block                     |
+| Clear button      | Remove simulated water                            |
 
 The window is freely resizable; the camera aspect ratio and the SSFR framebuffers are reallocated dynamically on resize.
 
@@ -86,9 +118,10 @@ The window is freely resizable; the camera aspect ratio and the SSFR framebuffer
 Application (main loop owner)
 ├── GraphicsContext     — SDL2 window + OpenGL 4.6 core context
 ├── Input               — SDL keyboard/mouse polling
-├── Renderer            — stateless draw calls (planet, lights, SSFR fluid)
+├── Renderer            — draws the sky, planet, water, and lights
 │   └── Framebuffer[]   — off-screen targets for the SSFR passes
 ├── Editor              — ImGui lifecycle + all UI panels
+├── Cinematic           — the three sequences: timing, camera path, and seeking
 └── Scene               — owns all world state
     ├── Camera          — orbital (spherical coordinates)
     ├── Icosahedron     — procedural planet mesh
@@ -101,7 +134,7 @@ Application (main loop owner)
         └── sph_forces.comp   — Spiky pressure + viscosity + terrain collision + Euler integration
 ```
 
-The frame loop executes four phases: **Input → Physics → Render → UI**. The `Scene` owns all simulation state; the `Renderer` is stateless and receives everything it needs per call. GPU resources (VAOs, SSBOs, FBOs, shader programs) are protected by deleted copy constructors — only move semantics are permitted.
+Each frame processes input and editor actions, advances the solver, then draws the scene and UI. The `Scene` owns the world state. The `Renderer` owns shader programs and off-screen targets, which resize to the central viewport.
 
 ---
 
@@ -126,20 +159,21 @@ The frame loop executes four phases: **Input → Physics → Render → UI**. Th
 
 ```
 ├── assets/shaders/         # GLSL shaders (vertex, fragment, compute)
-│   ├── planet.vert/frag    # Planet mesh rendering + Lambertian lighting
+│   ├── planet.vert/frag    # Dry terrain and cloud shading
+│   ├── sky.frag            # Stars and atmospheric glow
 │   ├── light.vert/frag     # Point sprite light billboards
 │   ├── particle.vert/frag  # Raw point-sprite particle rendering
 │   ├── fullscreen.vert     # Fullscreen-triangle vertex stage (SSFR passes)
-│   ├── ssfr_depth.vert/frag# SSFR pass 1: sphere depth splatting
-│   ├── ssfr_blur.frag      # SSFR pass 2: bilateral depth blur
-│   ├── ssfr_debug.frag     # SSFR pass 3: normal reconstruction + lit composite
+│   ├── ssfr_depth.vert/frag # SSFR sphere depth and thickness
+│   ├── ssfr_blur.frag      # Separable bilateral depth blur
+│   ├── ssfr_debug.frag     # Fluid refraction and lighting
 │   ├── sph_hash.comp       # Compute: spatial cell hashing
 │   ├── sph_sort.comp       # Compute: GPU bitonic sort
 │   ├── sph_offsets.comp    # Compute: per-cell offset table
 │   ├── sph_density.comp    # Compute: Poly6 density + pressure EOS
 │   └── sph_forces.comp     # Compute: Spiky/viscosity forces + terrain collision + integration
 ├── include/
-│   ├── core/               # Application, Camera, Shader, ComputeShader, Renderer, Framebuffer, etc.
+│   ├── core/               # Application, Camera, Cinematic, Renderer, Shader, ComputeShader, Framebuffer, etc.
 │   ├── geometry/           # Icosahedron (procedural mesh)
 │   ├── physics/            # Particle, SphParams, SphSolver
 │   └── ui/                 # Editor (ImGui panels)
@@ -167,6 +201,13 @@ cd planetary-fluid-simulator
 cmake --preset msvc
 cmake --build build/msvc --config Debug --target run
 ```
+
+**Run the tests:**
+```bash
+.\test.bat
+```
+
+The seven tests cover the spatial hash, the mesh, the drop shapes, the renderer, the editor controls, and the cinematic sequences. They need a GPU with OpenGL 4.6. Run `run.bat` once first, because it configures the build.
 
 ---
 
@@ -215,13 +256,15 @@ This is an active prototype. The planetary generation pipeline, GPU SPH fluid si
 - Icosahedral subdivision with edge caching (up to 327k triangles)
 - Ridged multifractal noise terrain with weight-feedback octaves
 - GPU-accelerated SPH fluid simulation (multi-pass compute pipeline)
-- Spatial-hash + GPU bitonic-sort neighbor search (O(N))
+- Neighbor search with a spatial hash and a GPU bitonic sort
 - Fluid-vs-terrain collision against the procedural planet surface
+- Three cinematic sequences with a keyframed camera, slow motion, and a timeline
+- Five water formations: rain, block, sphere, ring, and opposing spheres
 - Sub-stepped semi-implicit Euler integration for stability
-- Screen-space fluid rendering (depth → bilateral blur → normal reconstruction → lit composite)
+- Screen-space fluid rendering with refraction, depth-based absorption, foam, and spray
 - Adaptive central-difference normal reconstruction with silhouette handling
 - Dual SSBO/VBO binding for zero-copy particle rendering
-- Lambertian diffuse shading with up to 8 dynamic point lights
+- Biome shading and animated ocean highlights with up to 8 dynamic point lights
 - Interactive point lights with ray-cast picking and drag movement
 - ImGui docking editor with planet, fluid, and light controls
 - Scientific validation panel (hydrostatic equilibrium, Pearson correlation, scatter plot)
@@ -230,7 +273,6 @@ This is an active prototype. The planetary generation pipeline, GPU SPH fluid si
 - GPU VRAM multi-frame diagnostic dump and hydrostatic CSV export
 
 **What's planned:**
-- Elevation-based biome fragment shading
 - N-Body orbital mechanics (Verlet/RK4 integration)
 - General relativity visualization experiments
 - Particle LOD and adaptive timestep
