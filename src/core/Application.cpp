@@ -1,12 +1,14 @@
 #include "core/Application.h"
+#include <imgui.h>
 
 Application::Application(const std::string& title, int width, int height)
     : m_isRunning(false), m_width(width), m_height(height) 
 {
     m_context = std::make_unique<GraphicsContext>(title, width, height);
-    m_renderer = std::make_unique<Renderer>(width, height);
+    SDL_GetWindowSize(m_context->GetWindow(), &m_width, &m_height);
+    m_renderer = std::make_unique<Renderer>(m_width, m_height);
     m_editor = std::make_unique<Editor>(m_context->GetWindow(), m_context->GetGLContext());
-    m_scene = std::make_unique<Scene>(width, height);
+    m_scene = std::make_unique<Scene>(m_width, m_height);
     m_isRunning = true;
 }
 
@@ -25,105 +27,86 @@ void Application::ProcessInput() {
 
         if (event.type == SDL_QUIT) m_isRunning = false;
 
-        // --- HANDLE DYNAMIC WINDOW RESIZING ---
-        if (event.type == SDL_WINDOWEVENT) {
-            if (event.window.event == SDL_WINDOWEVENT_RESIZED || event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-                m_width = event.window.data1;
-                m_height = event.window.data2;
-                
-                glViewport(0, 0, m_width, m_height); // Tell OpenGL the new canvas size
-                m_scene->GetCamera().UpdateResolution(m_width, m_height); // Fix aspect ratio
-                m_renderer->Resize(m_width, m_height); // Reallocate SSFR buffers
-            }
-        }
-
-        // --- FULLSCREEN TOGGLE (F11) ---
-        if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_F11) {
-            m_isFullscreen = !m_isFullscreen;
-            SDL_SetWindowFullscreen(m_context->GetWindow(), m_isFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
-        }
-
-        if (event.type == SDL_MOUSEWHEEL && !m_editor->WantsCaptureMouse()) {
-            m_scene->GetCamera().ProcessMouseScroll(static_cast<float>(event.wheel.y));
-        }
-
-        if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT && !m_editor->WantsCaptureMouse()) {
-            float ndcX = (2.0f * event.button.x) / m_width - 1.0f;
-            float ndcY = 1.0f - (2.0f * event.button.y) / m_height;
-            m_scene->PickLight(ndcX, ndcY);
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+            m_width = event.window.data1;
+            m_height = event.window.data2;
         }
     }
-
     m_input.Update();
+}
 
-    if (m_input.IsKeyHeld(SDL_SCANCODE_ESCAPE)) m_isRunning = false;
+void Application::UpdateCamera(const EditorOutput& output) {
+    auto& camera = m_scene->GetCamera();
+    const auto& vp = output.viewport;
+    if (output.reset_camera || output.polar_view) m_cinema.followCamera = false;
+    if (output.reset_camera) camera = Camera(vp.z, vp.w);
+    if (output.polar_view) camera.PolarView();
+    camera.UpdateResolution(vp.z, vp.w);
 
-    bool anyLightSelected = false;
-    for (const auto& l : m_scene->GetLights()) {
-        if (l.selected) { anyLightSelected = true; break; }
-    }
+    const auto& io = ImGui::GetIO();
+    const float x = io.MousePos.x - vp.x;
+    const float y = io.MousePos.y - (m_height - vp.y - vp.w);
+    if (m_editor->WantsCaptureMouse() || x < 0 || y < 0 || x >= vp.z || y >= vp.w) return;
 
-    if (anyLightSelected && m_input.IsKeyHeld(SDL_SCANCODE_G)) {
-        m_scene->DragSelectedLight(m_input.GetMouseDeltaX(), m_input.GetMouseDeltaY());
-    } else if (m_input.IsMouseButtonHeld(SDL_BUTTON_LEFT) && !m_editor->WantsCaptureMouse()) {
-        m_scene->GetCamera().ProcessMouseMovement(m_input.GetMouseDeltaX(), -m_input.GetMouseDeltaY());
+    if (io.MouseWheel != 0 || ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        m_cinema.followCamera = false;
+    camera.ProcessMouseScroll(io.MouseWheel);
+    if (m_settings.showLights && !m_editor->WantsCaptureKeyboard() && m_input.IsKeyHeld(SDL_SCANCODE_G)) {
+        m_scene->DragSelectedLight(io.MouseDelta.x, io.MouseDelta.y);
+    } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_settings.showLights) {
+        m_scene->PickLight(2.0f * x / vp.z - 1.0f, 1.0f - 2.0f * y / vp.w);
+    } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        camera.ProcessMouseMovement(io.MouseDelta.x, -io.MouseDelta.y);
     }
 }
 
-
 void Application::run() {
-    Uint64 now = SDL_GetPerformanceCounter();
-    Uint64 last = now;
-    float fps = 0.0f;
-
+    Uint64 last = SDL_GetPerformanceCounter();
+    float time = 0.0f;
+    auto& solver = m_scene->GetSphSolver();
     while (m_isRunning) {
+        const Uint64 now = SDL_GetPerformanceCounter();
+        const float dt = float(now - last) / float(SDL_GetPerformanceFrequency());
         last = now;
-        now = SDL_GetPerformanceCounter();
-        float dt = static_cast<float>(now - last) / static_cast<float>(SDL_GetPerformanceFrequency());
-        fps = (dt > 0.0f) ? 1.0f / dt : fps;
-
-        // Input Phase
         ProcessInput();
-
-        // Physics Phase
-        m_scene->GetSphSolver().Update(dt, m_scene->GetPlanetParams());;
-
-        // Render Phase
-        m_renderer->Clear();
-        if (m_scene->GetPlanet()) {
-            m_renderer->DrawPlanet(*m_scene->GetPlanet(), m_scene->GetCamera(), m_scene->GetLights());
+        if (SDL_GetWindowFlags(m_context->GetWindow()) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(30);
+            continue;
         }
 
-        m_renderer->DrawParticle(
-            m_scene->GetSphSolver().GetVAO(), 
-            m_scene->GetSphSolver().GetParticleCount(), 
-            m_scene->GetCamera(),
-            m_scene->GetSphSolver().GetParams().smoothing_radius,
-            m_scene->GetLights()
-        );
-        m_renderer->DrawLightBillboard(m_scene->GetCamera(), m_scene->GetLights());
-
-        // UI Phase
         m_editor->BeginFrame();
-        EditorOutput out = m_editor->OnRender(m_scene->GetPlanetParams(), m_scene->GetSphSolver(), m_scene->GetLights(), fps, 0.0f);
+        auto out = m_editor->OnRender(m_scene->GetPlanetParams(), solver, m_scene->GetLights(), m_settings, m_cinema);
+        if (out.quit) m_isRunning = false;
+        if (out.fullscreen) {
+            m_isFullscreen = !m_isFullscreen;
+            SDL_SetWindowFullscreen(m_context->GetWindow(), m_isFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+        }
+        if (m_cinema.Active() && (out.stop || out.sim_reset_requested || out.planet_regen_requested)) {
+            m_cinema.Stop(*m_scene);
+            out.reset_camera = true;
+        }
+        if (out.planet_regen_requested) m_scene->RegeneratePlanet();
+        if (out.play != Film::None) m_cinema.Play(*m_scene, out.play);
+        if (out.seek >= 0) m_cinema.Seek(out.seek);
+        UpdateCamera(out);
+        if (out.sim_reset_requested) solver.Reset(m_scene->GetPlanetParams());
+        if (out.clear_water) solver.Clear();
+        if (out.debug_log_requested) solver.TriggerLogging();
+        if (out.export_csv_requested) solver.ExportHydrostaticCSV();
+
+        if (m_cinema.Active()) {
+            const float elapsed = out.step ? 1.0f/60 : out.paused ? 0 : glm::min(dt,.10f)*out.speed;
+            m_cinema.Advance(*m_scene,elapsed);
+            m_cinema.FrameCamera(m_scene->GetCamera(), float(out.viewport.z)/out.viewport.w);
+        } else if (!out.paused || out.step) {
+            const float delta = out.step ? 0.016f : glm::min(dt, .016f) * out.speed;
+            time += delta;
+            solver.Update(delta, m_scene->GetPlanetParams());
+        }
+        auto render = m_settings;
+        if (m_cinema.Active()) render.showLights = false;
+        m_renderer->DrawScene(*m_scene, render, m_cinema.Active() ? m_cinema.Time() : time, out.viewport);
         m_editor->EndFrame();
- 
-        if (out.planet_regen_requested) {
-            m_scene->RegeneratePlanet();
-        }
-
-        if(out.sim_reset_requested){
-            m_scene->GetSphSolver().Reset();
-        }
-
-        if(out.debug_log_requested){
-            m_scene->GetSphSolver().TriggerLogging();
-        }
-
-        if (out.export_csv_requested) {
-            m_scene->GetSphSolver().ExportHydrostaticCSV();
-        }
-
         m_context->SwapBuffers();
     }
 }

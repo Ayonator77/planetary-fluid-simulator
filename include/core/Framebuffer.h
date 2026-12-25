@@ -3,7 +3,7 @@
 
 class Framebuffer {
 public:
-    Framebuffer(int width, int height);
+    Framebuffer(int width, int height, GLenum format = GL_RGBA16F, bool depth = true);
     ~Framebuffer();
 
     Framebuffer(const Framebuffer&) = delete;
@@ -28,6 +28,8 @@ private:
     unsigned int m_FBO = 0;
     unsigned int m_colorAttachment = 0;
     unsigned int m_depthAttachment = 0;
+    GLenum m_format;
+    bool m_hasDepth;
     int m_width;
     int m_height;
 };

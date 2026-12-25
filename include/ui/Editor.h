@@ -1,5 +1,7 @@
 #pragma once
+#include "core/Cinematic.h"
 #include "core/PlanetParams.h"
+#include "core/RenderSettings.h"
 #include "core/PointLight.h"
 #include <SDL2/SDL.h>
 #include <vector>
@@ -18,13 +20,24 @@ struct CsvDataPoint{
  */
 struct EditorOutput
  {
+    glm::ivec4 viewport{}; // OpenGL bottom-left origin
+    Film play = Film::None;
+    bool stop = false;
+    float seek = -1;
     bool planet_regen_requested = false;
     bool sim_reset_requested = false;
     bool debug_log_requested = false;
     bool export_csv_requested = false;
+    bool clear_water = false;
+    bool step = false;
+    bool reset_camera = false;
+    bool polar_view = false;
+    bool fullscreen = false;
+    bool quit = false;
+    bool paused = false;
+    float speed = 1.0f;
  };
  
-
  /**
   * Owns full logic of ImGui lifecycle (init, frame, shutdown)
   * All panel logic is private to keep public API clean and minimal
@@ -44,27 +57,32 @@ public:
    void EndFrame();
 
    //Build all panels. return flags for the application to act on
-   EditorOutput OnRender(PlanetParams& planetParams, SphSolver& solver, std::vector<PointLight>& pointLights, float fps, float kinetic_energy);
-   void RenderSimPanel(SphParams& params, EditorOutput& output, float kinetic_energy, int particle_count);
-
-   //Query ImGui's capture state - suppress camera/game input when true
+   EditorOutput OnRender(PlanetParams& planet, SphSolver& solver,
+                         std::vector<PointLight>& lights, RenderSettings& settings, Cinematic& cinema);
    bool WantsCaptureMouse() const;
    bool WantsCaptureKeyboard() const;
 
 private:
-   void SetupDockspace();
-   void SetupDefaultLayout(unsigned int dockspace_id);
+   void SetupDockspace(EditorOutput& output);
    void ApplyTheme();
-
-   void RenderMenuBar();
-   void RenderPlanetPanel(PlanetParams& planetParams, EditorOutput& output);
-   void RenderLightsPanel(std::vector<PointLight>& pointLights);
-   void RenderStatsBar(float fps, int particle_count);
+   void RenderToolbar(EditorOutput& output, RenderSettings& settings, int count, const Cinematic& cinema);
+   void RenderCinema(Cinematic& cinema, EditorOutput& output);
+   void RenderPlanetPanel(PlanetParams& planet, RenderSettings& settings, EditorOutput& output);
+   void RenderSimPanel(SphParams& params, RenderSettings& settings, EditorOutput& output, int count, bool playing);
+   void RenderLightsPanel(std::vector<PointLight>& lights, RenderSettings& settings);
+   void RenderStatsBar(int count);
    void LoadCSV(const std::string& filepath);
    void RenderValidationPanel();
    void RenderMemoryProfiler(SphSolver& solver);
 
-   bool m_first_frame = true;
+   unsigned int m_dockId = 0;
+   int m_nextLight = 1;
+   bool m_resetLayout = false;
+   bool m_hidden = false;
+   bool m_paused = false;
+   float m_speed = 1.0f;
+   PlanetParams m_draft;
+   bool m_editing = false;
    std::vector<CsvDataPoint> m_validationData;
    bool m_showValidation = false;
    bool m_showMemoryProfiler = false;

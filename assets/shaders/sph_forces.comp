@@ -26,6 +26,7 @@ uniform float u_viscosity;
 uniform float u_gravity;
 uniform float u_collisionDamping;
 uniform float u_dt;
+uniform int u_integrate;
 uniform int u_tableSize;
 
 // --- PLANET TERRAIN UNIFORMS ---
@@ -115,6 +116,8 @@ float GetTerrainHeight(vec3 pos) {
         currentAmp *= 0.5;
     }
 
+    float continent = snoise(direction * (u_planetFrequency * .8) + seedOffset + 11.0);
+    elevation = elevation * .72 + u_planetAmplitude * (.16 + .78 * continent);
     if (elevation < u_planetSeaLevel) elevation = u_planetSeaLevel;
     return 1.0 + elevation; // Base radius of the planet is 1.0
 }
@@ -138,12 +141,7 @@ vec3 GetTerrainNormal(vec3 pos) {
     return normalize(n);
 }
 
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= u_numParticles) return;
-
-    vec3 pos = particles[i].position.xyz;
-    vec3 vel = particles[i].velocity.xyz;
+vec3 accelerationAt(uint i, vec3 pos, vec3 vel) {
     float density = particles[i].position.w;
     float pressure = particles[i].velocity.w;
     float mass = particles[i].force.w;
@@ -212,13 +210,27 @@ void main() {
     vec3 gravityForce = gravityDir * abs(u_gravity) * density; 
     
     vec3 totalForce = pressureForce + viscosityForce + gravityForce;
-    vec3 acceleration = totalForce / density;
+    return totalForce / density;
+
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= u_numParticles) return;
+
+    vec3 pos = particles[i].position.xyz;
+    vec3 vel = particles[i].velocity.xyz;
+    if (u_integrate == 0) {
+        particles[i].force.xyz = accelerationAt(i, pos, vel);
+        return;
+    }
+    vec3 acceleration = particles[i].force.xyz;
 
     // Semi-Implicit Euler Integration
     vel += acceleration * u_dt;
     
     // Global Drag (Stabilizer)
-    vel *= 0.995;
+    vel *= pow(.995, u_dt / .008);
     
     pos += vel * u_dt;
 
@@ -256,6 +268,8 @@ void main() {
         }
     }
 
+    // Preserve the old position in scratch storage for interpolated playback.
+    particles[i].force.xyz = particles[i].position.xyz;
     // Write updated kinematics back to SSBO
     particles[i].velocity.xyz = vel;
     particles[i].position.xyz = pos;

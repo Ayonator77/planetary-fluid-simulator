@@ -22,6 +22,9 @@ public:
 
 private:
     void ProcessInput();
+    void UpdateCamera(const EditorOutput& output);
+    RenderSettings m_settings;
+    Cinematic m_cinema;
 
     bool m_isRunning;
     bool m_isFullscreen = false;

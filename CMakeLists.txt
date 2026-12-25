@@ -48,6 +48,7 @@ target_link_libraries(imgui_docking PUBLIC SDL2::SDL2 glad::glad)
 add_library(engine_core
     src/core/Application.cpp
     src/core/Camera.cpp
+    src/core/Cinematic.cpp
     src/core/ComputeShader.cpp
     src/core/Shader.cpp
     src/core/Input.cpp
@@ -111,4 +112,4 @@ enable_testing()
 add_executable(engine_tests tests/test_main.cpp)
 target_link_libraries(engine_tests PRIVATE engine_core GTest::gtest) 
 include(GoogleTest)
-gtest_discover_tests(engine_tests)
+gtest_discover_tests(engine_tests WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

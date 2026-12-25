@@ -1,6 +1,7 @@
 #include "physics/SphSolver.h"
 #include <glad/glad.h>
 #include <cmath>
+#include <bit>
 #include <algorithm>
 #include <iostream>
 #include <fstream>
@@ -11,7 +12,6 @@ SphSolver::SphSolver(const SphParams& params) : m_params(params) {
     m_compute_spatial_offsets = std::make_unique<ComputeShader>("assets/shaders/sph_offsets.comp");
     m_compute_density_pressure = std::make_unique<ComputeShader>("assets/shaders/sph_density.comp");
     m_compute_forces = std::make_unique<ComputeShader>("assets/shaders/sph_forces.comp");
-    // Reset();
 }
 
 SphSolver::~SphSolver() {
@@ -21,39 +21,102 @@ SphSolver::~SphSolver() {
     if (m_spatial_offsetSSBO) glDeleteBuffers(1, &m_spatial_offsetSSBO);
 }
 
-void SphSolver::Reset() {
-    m_isSpawned = true;
-    InitializeParticles();
+void SphSolver::Reset(const PlanetParams& planet) {
+    interpolation = opacity = 1.0f;
+    InitializeParticles(planet);
     SetupBuffers();
+    m_isSpawned = true;
 }
 
-void SphSolver::InitializeParticles() {
-    m_particles.clear();
-
-    //calculate how many particles fit on one side of a 3D cube
-    int side = static_cast<int>(std::cbrt(m_params.spawn_count));
-    float spacing = m_params.smoothing_radius * 0.5f;
-    float offset = (side * spacing) / 2.0f;
-
-    for(int x = 0; x < side; ++x){
-        for(int y = 0; y < side; ++y){
-            for(int z = 0; z < side; ++z){
-                Particle p;
-                //Spawn block of water hovering at y = 3.0;
-                p.position = glm::vec4( 
-                    (x * spacing) - offset,
-                    (y * spacing) + 3.0f,
-                    (z * spacing) - offset,
-                    0.0f // w component holds density
-                );
-                //p.force.w = 0.05f;
-                m_particles.push_back(p);
-            }
+void SphSolver::InitializeParticles(const PlanetParams& planet) {
+    const int count = std::clamp(m_params.spawn_count, 1000, 60000);
+    m_particles.assign(count, Particle{});
+    const float base = 1.0f + std::max(planet.sea_level, 2.4f * planet.amplitude);
+    if (m_params.shape == WaterShape::Rain) {
+        // A Fibonacci sphere gives every latitude the same water per unit area.
+        // Stagger the fall heights to spread impacts out over time.
+        constexpr double goldenAngle = 2.399963229728653;
+        for (int i = 0; i < count; ++i) {
+            const float y = 1.0f - 2.0f * (i + .5f) / count;
+            const float r = std::sqrt(1.0f - y*y);
+            const double angle = goldenAngle * i;
+            const glm::vec3 direction(r * std::cos(angle), y, r * std::sin(angle));
+            const float height = .12f + .62f * ((i * 1779033703u) >> 8) / 16777216.0f;
+            m_particles[i].position = glm::vec4(direction * (base + height), 0);
         }
+    } else if (m_params.shape == WaterShape::Block) {
+        const int side = static_cast<int>(std::ceil(std::cbrt(count)));
+        const float spacing = m_params.smoothing_radius * .5f;
+        const float offset = (side - 1) * spacing * .5f;
+        for (int i = 0; i < count; ++i) {
+            const int x = i % side, z = (i / side) % side, y = i / (side*side);
+            // The dense block is connected even when dropped while paused.
+            m_particles[i].position = {x*spacing-offset, 3.0f+y*spacing, z*spacing-offset,
+                                       1.0f / (spacing * spacing * spacing)};
+        }
+    } else {
+        InitializeFormation(base);
     }
-    //Update count in case the cube root truncated the original requested ammount
-    m_params.active_particle_count = static_cast<int>(m_particles.size());
-}   
+    for (auto& p : m_particles) p.force = glm::vec4(glm::vec3(p.position), p.force.w);
+    m_params.active_particle_count = count;
+}
+
+void SphSolver::InitializeFormation(float terrainRadius) {
+    constexpr float pi = 3.14159265f;
+    const int count = static_cast<int>(m_particles.size());
+    const float spacing = std::clamp(m_params.smoothing_radius * .56f, .018f, .045f);
+    const float density = 1.0f / (spacing * spacing * spacing);
+    if (m_params.shape == WaterShape::Ring) {
+        // Sweep a filled disk around a tilted axis. Give each sample the
+        // tangential velocity of a rotating torus before gravity takes over.
+        const float major = terrainRadius + .86f;
+        const float minor = std::sqrt(count * spacing * spacing * spacing /
+                                                       (2.0f * pi * pi * major));
+        const int slices = std::max(1, int(2.0f * pi * major / spacing));
+        constexpr float tilt = pi / 12.0f;
+        const glm::vec3 axisX(std::cos(tilt), std::sin(tilt), 0), axisZ(0, 0, 1);
+        const glm::vec3 normal(-axisX.y, axisX.x, 0);
+        for (int i=0; i<count; ++i) {
+            const int slice = i % slices, layer = i / slices;
+            const int layers = 1 + (count - 1 - slice) / slices;
+            const float angle = 2.0f * pi * (slice + .5f * (layer % 2)) / slices;
+            const float phase = layer * 2.39996323f;
+            const float offset = minor * std::sqrt((layer + .5f) / layers);
+            const float r = major + offset * std::cos(phase);
+            const glm::vec3 radial = axisX*std::cos(angle) + axisZ*std::sin(angle);
+            const glm::vec3 tangent = axisZ*std::cos(angle) - axisX*std::sin(angle);
+            m_particles[i].position = glm::vec4(radial*r + normal*(offset*std::sin(phase)), density);
+            m_particles[i].velocity = glm::vec4(tangent * (r * 2.05f), 0);
+        }
+        return;
+    }
+
+    // Fill a ball from the inside out using concentric equal-area shells.
+    // Interleaving mirrored pairs preserves symmetry for the two impacts.
+    const bool paired = m_params.shape == WaterShape::Opposing;
+    const int perBall = paired ? (count+1)/2 : count;
+    const float radius = spacing * std::cbrt(3.0f * perBall / (4.0f*pi));
+    const glm::vec3 center = (paired ? glm::vec3(1,0,0) : glm::vec3(0,1,0))
+                             * (terrainRadius + radius + .92f);
+    const int shells = std::max(1, int(std::round(radius/spacing)));
+    int start = 0;
+    for (int shell = 1; shell <= shells; ++shell) {
+        const float fraction = float(shell)/shells;
+        const int end = int(std::round(perBall * fraction * fraction * fraction));
+        const float r = radius * (shell-.5f) / shells;
+        for (int i = start; i < end; ++i) {
+            const float y = 1.0f - 2.0f * (i-start+.5f)/(end-start);
+            const float horizontal = std::sqrt(1.0f-y*y);
+            const double angle = i * 2.399963229728653;
+            glm::vec3 dir(horizontal*std::cos(angle), y, horizontal*std::sin(angle));
+            const glm::vec3 pos = center + dir*r;
+            const int index = paired ? 2*i : i;
+            m_particles[index].position = glm::vec4(pos, density);
+            if (paired && index+1 < count) m_particles[index+1].position = glm::vec4(-pos, density);
+        }
+        start = end;
+    }
+}
 
 void SphSolver::SetupBuffers() {
 // 1. Generate all buffers
@@ -86,6 +149,10 @@ void SphSolver::SetupBuffers() {
     glBindBuffer(GL_ARRAY_BUFFER, m_SSBO);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, position));
     glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, force));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(Particle), (void*)offsetof(Particle, velocity));
+    glEnableVertexAttribArray(2);
 
     glBindVertexArray(0);
 
@@ -96,51 +163,53 @@ void SphSolver::Update(float dt, const PlanetParams& planetParams) {
 
     if (dt > 0.016f) dt = 0.016f; 
 
-    // PASS 0 - SPATIAL HASHING & SORTING 
-    unsigned int sort_capacity = 65536; 
-    unsigned int hash_groups = (sort_capacity + 255) / 256;
-
-    // 0A: Hash Pass
-    m_compute_spatial_hash->Bind();
-    m_compute_spatial_hash->SetInt("u_numParticles", m_params.active_particle_count);
-    m_compute_spatial_hash->SetFloat("u_smoothingRadius", m_params.smoothing_radius);
-    m_compute_spatial_hash->SetInt("u_tableSize", m_params.spatial_grid_size);
-    m_compute_spatial_hash->Dispatch(hash_groups, 1, 1);
-    m_compute_spatial_hash->Wait();
-
-    // 0B: Bitonic Sort Pass
-    m_compute_bitonic_sort->Bind();
-    m_compute_bitonic_sort->SetInt("u_numElements", sort_capacity);
-    
-    // The recursive CPU dispatch loop required to execute a Bitonic Sort on the GPU
-    for (unsigned int k = 2; k <= sort_capacity; k <<= 1) {
-        for (unsigned int j = k >> 1; j > 0; j >>= 1) {
-            m_compute_bitonic_sort->SetInt("u_k", k);
-            m_compute_bitonic_sort->SetInt("u_j", j);
-            m_compute_bitonic_sort->Dispatch(hash_groups, 1, 1);
-            m_compute_bitonic_sort->Wait();
-        }
-    }
-
-    // Sub-stepping: slice the frame into 2 smaller, highly stable physics steps
-    const int SUB_STEPS = 2;
+    // Keep individual steps within 8 ms. The cinematic clock feeds one
+    // fixed step per call and interpolates between the two particle states.
+    const int SUB_STEPS = dt <= .008f ? 1 : 2;
     float sub_dt = dt / static_cast<float>(SUB_STEPS);
-    // 0C: Clear the Offsets Buffer
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_spatial_offsetSSBO);
-    unsigned int clearVal = 0xFFFFFFFF; // 0xFFFFFFFF means "Empty Cell"
-    glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &clearVal);
-
-    // The GPU ONLY reads the active, perfectly cubic particle count
-    unsigned int num_groups = (m_params.active_particle_count + 255) / 256;
-    
-    // 0D: Offset Pass
-    m_compute_spatial_offsets->Bind();
-    m_compute_spatial_offsets->SetInt("u_numParticles", m_params.active_particle_count);
-    m_compute_spatial_offsets->Dispatch(num_groups, 1, 1);
-    m_compute_spatial_offsets->Wait();
-    
-
+    // Sort only the occupied power-of-two prefix of the allocated buffer.
+    const auto sort_capacity = std::bit_ceil(static_cast<unsigned int>(m_params.active_particle_count));
+    const unsigned int hash_groups = (sort_capacity + 255) / 256;
+    // Rebuild the spatial index after each integration. Fast particles can cross
+    // an entire cell per substep, leaving even their own density sample behind.
     for (int step = 0; step < SUB_STEPS; step++) {
+        // PASS 0 - SPATIAL HASHING & SORTING
+        // 0A: Hash Pass
+        m_compute_spatial_hash->Bind();
+        m_compute_spatial_hash->SetInt("u_numParticles", m_params.active_particle_count);
+        m_compute_spatial_hash->SetFloat("u_smoothingRadius", m_params.smoothing_radius);
+        m_compute_spatial_hash->SetInt("u_tableSize", m_params.spatial_grid_size);
+        m_compute_spatial_hash->Dispatch(hash_groups, 1, 1);
+        m_compute_spatial_hash->Wait();
+
+        // 0B: Bitonic Sort Pass
+        m_compute_bitonic_sort->Bind();
+        m_compute_bitonic_sort->SetInt("u_numElements", sort_capacity);
+
+        // The recursive CPU dispatch loop required to execute a Bitonic Sort on the GPU
+        for (unsigned int k = 2; k <= sort_capacity; k <<= 1) {
+            for (unsigned int j = k >> 1; j > 0; j >>= 1) {
+                m_compute_bitonic_sort->SetInt("u_k", k);
+                m_compute_bitonic_sort->SetInt("u_j", j);
+                m_compute_bitonic_sort->Dispatch(hash_groups, 1, 1);
+                m_compute_bitonic_sort->Wait();
+            }
+        }
+
+        // 0C: Clear the Offsets Buffer
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_spatial_offsetSSBO);
+        unsigned int clearVal = 0xFFFFFFFF; // 0xFFFFFFFF means "Empty Cell"
+        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &clearVal);
+
+        unsigned int num_groups = (m_params.active_particle_count + 255) / 256;
+
+        // 0D: Offset Pass
+        m_compute_spatial_offsets->Bind();
+        m_compute_spatial_offsets->SetInt("u_numParticles", m_params.active_particle_count);
+        m_compute_spatial_offsets->Dispatch(num_groups, 1, 1);
+        m_compute_spatial_offsets->Wait();
+
+
         // ----- PASS 1: Density & Pressure -----
         m_compute_density_pressure->Bind();
         m_compute_density_pressure->SetInt("u_tableSize", m_params.spatial_grid_size);
@@ -170,10 +239,16 @@ void SphSolver::Update(float dt, const PlanetParams& planetParams) {
         m_compute_forces->SetFloat("u_planetSeaLevel", planetParams.sea_level);
         m_compute_forces->SetInt("u_planetSeed", planetParams.seed);
 
+        // All neighbor reads must finish before any thread moves its particle.
+        m_compute_forces->SetInt("u_integrate", 0);
+        m_compute_forces->Dispatch(num_groups, 1, 1);
+        m_compute_forces->Wait();
+        m_compute_forces->SetInt("u_integrate", 1);
         m_compute_forces->Dispatch(num_groups, 1, 1);
         m_compute_forces->Wait();
     }
 
+    glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
     if (m_logFramesRemaining > 0) {
         WriteLogFrame();
     }

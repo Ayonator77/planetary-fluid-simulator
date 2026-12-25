@@ -3,14 +3,14 @@
 
 /**
  * Plain data struct to hold planet generation parameters
- * Passed by reference through the editor so UI sliders directly mutate the live value
- * Application owns canonical instance
+ * Scene owns the applied values shared by the mesh, shading and SPH solver.
  */
 struct PlanetParams{
+    bool operator==(const PlanetParams&) const = default;
     uint32_t seed  = 42;
     int subdivisions = 6;
-    float amplitude = 0.1f;
+    float amplitude = 0.078f;
     float frequency = 1.26f;
     int octaves = 6;
-    float sea_level = 0.03f; 
+    float sea_level = 0.054f;
 };

@@ -58,6 +58,8 @@ Shader::Shader(const char *vertex_path, const char *fragment_path) {
   glAttachShader(ID, vertex);
   glAttachShader(ID, fragment);
   glLinkProgram(ID);
+  glDeleteShader(vertex);
+  glDeleteShader(fragment);
   CheckCompileErrors(ID, "PROGRAM");
 }
 

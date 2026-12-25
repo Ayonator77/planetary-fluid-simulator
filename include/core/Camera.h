@@ -14,6 +14,13 @@ public:
   // matrix generators
   glm::mat4 GetViewMatrix() const;
   glm::mat4 GetProjectionMatrix() const;
+  void SetOrbit(float yaw, float pitch, float distance, float targetY) {
+    m_yaw = yaw;
+    m_pitch = pitch;
+    m_radius = distance;
+    m_target = {0, targetY, 0};
+  }
+  void PolarView() { m_target = {}; m_pitch = 87.0f; m_radius = 4.6f; }
   void UpdateResolution(int width, int height);
 
 private:

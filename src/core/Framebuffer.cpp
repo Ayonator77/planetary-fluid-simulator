@@ -1,7 +1,8 @@
 #include "core/Framebuffer.h"
 #include <iostream>
 
-Framebuffer::Framebuffer(int width, int height) : m_width(width), m_height(height) {
+Framebuffer::Framebuffer(int width, int height, GLenum format, bool depth)
+    : m_format(format), m_hasDepth(depth), m_width(width), m_height(height) {
     Invalidate();
 }
 
@@ -25,26 +26,29 @@ void Framebuffer::Invalidate() {
     glBindFramebuffer(GL_FRAMEBUFFER, m_FBO);
 
     // --- COLOR ATTACHMENT ---
-    // Using RGBA16F (Float) because we need high precision for math, not just 8-bit colors
     glGenTextures(1, &m_colorAttachment);
     glBindTexture(GL_TEXTURE_2D, m_colorAttachment);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, m_width, m_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, m_format, m_width, m_height, 0,
+                 m_format == GL_RGBA16F ? GL_RGBA : GL_RED,
+                 GL_FLOAT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colorAttachment, 0);
 
-    // --- DEPTH ATTACHMENT ---
-    // 32-bit float depth to precisely capture the 3D curvature of the fluid surface
-    glGenTextures(1, &m_depthAttachment);
-    glBindTexture(GL_TEXTURE_2D, m_depthAttachment);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, m_width, m_height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_depthAttachment, 0);
+    if (m_hasDepth) {
+        // --- DEPTH ATTACHMENT ---
+        // 32-bit float depth to precisely capture the 3D curvature of the fluid surface
+        glGenTextures(1, &m_depthAttachment);
+        glBindTexture(GL_TEXTURE_2D, m_depthAttachment);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, m_width, m_height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_depthAttachment, 0);
+    }
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         std::cerr << "[FATAL] Framebuffer is not complete!" << std::endl;

@@ -99,6 +99,8 @@ void Icosahedron::ApplyTerrainNoise(float amplitude, float frequency, int octave
         static_cast<float>(seed) * 0.7431f
     );
 
+    std::vector<float> elevations;
+    elevations.reserve(m_vertices.size());
     for (auto& vertex : m_vertices) {
         glm::vec3 direction = glm::normalize(vertex);
         float elevation    = 0.0f;
@@ -118,16 +120,22 @@ void Icosahedron::ApplyTerrainNoise(float amplitude, float frequency, int octave
             currentAmp    *= 0.5f;
         }
 
+        // Offset the ridge field with broader continents. Keep in sync with
+        // GetTerrainHeight in sph_forces.comp for particle collisions.
+        float continent = glm::simplex(direction * (frequency * .8f) + seedOffset + 11.0f);
+        elevation = elevation * .72f + amplitude * (.16f + .78f * continent);
+        elevations.push_back(elevation);
         if (elevation < seaLevel) elevation = seaLevel;
         vertex = direction * (1.0f + elevation);
     }
 
     CalculateNormals();
+    for (size_t i = 0; i < elevations.size(); ++i) m_normals[i].w = elevations[i];
     SetupBuffers();
 }
 
 void Icosahedron::CalculateNormals() {
-    m_normals.assign(m_vertices.size(), glm::vec3(0.0f));
+    m_normals.assign(m_vertices.size(), glm::vec4(0.0f));
 
     for (size_t i = 0; i < m_indices.size(); i += 3) {
         unsigned int i1 = m_indices[i];
@@ -138,9 +146,9 @@ void Icosahedron::CalculateNormals() {
         glm::vec3 edge2 = m_vertices[i3] - m_vertices[i1];
         glm::vec3 faceNormal = glm::normalize(glm::cross(edge1, edge2));
 
-        m_normals[i1] += faceNormal;
-        m_normals[i2] += faceNormal;
-        m_normals[i3] += faceNormal;
+        m_normals[i1] += glm::vec4(faceNormal, 0.0f);
+        m_normals[i2] += glm::vec4(faceNormal, 0.0f);
+        m_normals[i3] += glm::vec4(faceNormal, 0.0f);
     }
 
     for (auto& n : m_normals) n = glm::normalize(n);
@@ -166,9 +174,9 @@ void Icosahedron::SetupBuffers() {
 
   // Normals (Location 1)
   glBindBuffer(GL_ARRAY_BUFFER, m_normalVBO);
-  glBufferData(GL_ARRAY_BUFFER, m_normals.size() * sizeof(glm::vec3),
+  glBufferData(GL_ARRAY_BUFFER, m_normals.size() * sizeof(glm::vec4),
                m_normals.data(), GL_STATIC_DRAW);
-  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), (void *)0);
+  glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(glm::vec4), (void *)0);
   glEnableVertexAttribArray(1);
 
   // Indices

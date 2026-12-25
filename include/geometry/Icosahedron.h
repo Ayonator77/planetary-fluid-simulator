@@ -31,7 +31,8 @@ private:
       std::map<std::pair<unsigned int, unsigned int>, unsigned int> &cache);
 
   std::vector<glm::vec3> m_vertices;
-  std::vector<glm::vec3> m_normals;
+  // Store unclamped elevation in w so the shader can distinguish shallow shelves.
+  std::vector<glm::vec4> m_normals;
   std::vector<unsigned int> m_indices;
 
   unsigned int m_VAO = 0, m_VBO = 0, m_EBO = 0, m_normalVBO = 0;

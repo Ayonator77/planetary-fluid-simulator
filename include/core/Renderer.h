@@ -1,40 +1,29 @@
 #pragma once
-
-#include "core/Shader.h"
-#include "geometry/Icosahedron.h"
-#include "core/Camera.h"
-#include "core/PointLight.h"
 #include "core/Framebuffer.h"
-#include <vector>
-#include <memory>
+#include "core/RenderSettings.h"
+#include "core/Shader.h"
+#include "core/Scene.h"
 
-class Renderer{
+class Renderer {
 public:
     Renderer(int width, int height);
     ~Renderer();
-
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    void Clear() const;
-    void SetWireFrame(bool enabled) const;
-
-    void DrawPlanet(const Icosahedron& planet, const Camera& camera, const std::vector<PointLight>& lights) const;
-    void DrawLightBillboard(const Camera& camera, const std::vector<PointLight>& lights);
-    void DrawParticle(unsigned int vao, int particle_count, const Camera& camera, float particle_radius, const std::vector<PointLight>& lights);
-    void Resize(int width, int height);
+    void DrawScene(Scene& scene, const RenderSettings& settings, float time, const glm::ivec4& viewport);
 
 private:
-    std::unique_ptr<Shader> m_planet_shader;
-    std::unique_ptr<Shader> m_light_shader;
-    std::unique_ptr<Shader> m_particle_shader;
+    void Fullscreen() const;
+    void DrawLightBillboard(const Camera& camera, const std::vector<PointLight>& lights);
+    void DrawWater(Scene& scene, const RenderSettings& settings, float time, const glm::ivec4& viewport);
 
-    // --- SSFR PIPELINE ---
-    std::unique_ptr<Framebuffer> m_ssfr_fbo;
-    std::unique_ptr<Shader> m_ssfr_depth_shader;
-    std::unique_ptr<Shader> m_ssfr_debug_shader;
-    std::unique_ptr<Framebuffer> m_ssfr_blur_fbo;
-    std::unique_ptr<Shader> m_ssfr_blur_shader;
-
+    Shader m_sky{"assets/shaders/fullscreen.vert", "assets/shaders/sky.frag"};
+    Shader m_planet{"assets/shaders/planet.vert", "assets/shaders/planet.frag"};
+    Shader m_light{"assets/shaders/light.vert", "assets/shaders/light.frag"};
+    Shader m_depth{"assets/shaders/ssfr_depth.vert", "assets/shaders/ssfr_depth.frag"};
+    Shader m_blur{"assets/shaders/fullscreen.vert", "assets/shaders/ssfr_blur.frag"};
+    Shader m_composite{"assets/shaders/fullscreen.vert", "assets/shaders/ssfr_debug.frag"};
+    Framebuffer m_scene, m_surface, m_scratch, m_thickness;
     unsigned int m_dummy_VAO = 0;
 };

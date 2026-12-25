@@ -24,6 +24,10 @@ Editor::Editor(SDL_Window* window, SDL_GLContext gl_context){
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init("#version 460");
 
+#ifdef _WIN32
+    const char* font = "C:/Windows/Fonts/segoeui.ttf";
+    if (std::ifstream(font).good()) io.Fonts->AddFontFromFileTTF(font, 17.0f);
+#endif
     ApplyTheme();
 }
 
@@ -51,323 +55,374 @@ void Editor::EndFrame(){
 bool Editor::WantsCaptureKeyboard() const { return ImGui::GetIO().WantCaptureKeyboard; }
 bool Editor::WantsCaptureMouse() const { return ImGui::GetIO().WantCaptureMouse; }
 
-/**
- * Main Render entry point 
-*/
-EditorOutput Editor::OnRender(PlanetParams& planetParams, SphSolver& solver, std::vector<PointLight>& pointLights, float fps, float kinetic_energy){
-    EditorOutput output;
-    SetupDockspace();
+namespace {
+const ImVec4 accent(.31f, .87f, .82f, 1);
+constexpr auto clampInput = ImGuiSliderFlags_AlwaysClamp;
 
-    RenderPlanetPanel(planetParams, output);
-    RenderLightsPanel(pointLights);
-    
-    // Pass solver.GetParams() and solver.GetParticleCount() to the sim panel
-    RenderSimPanel(solver.GetParams(), output, kinetic_energy, solver.GetParticleCount());
-    RenderStatsBar(fps, solver.GetParticleCount());
-
-    if (m_showValidation) RenderValidationPanel();
-    
-    // --- ADD THE PROFILER HOOK ---
-    if (m_showMemoryProfiler) RenderMemoryProfiler(solver);
-
-    return output;
+bool PrimaryButton(const char* text, float width) {
+    ImGui::PushStyleColor(ImGuiCol_Button, accent);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(.48f,.96f,.88f,1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(.24f,.74f,.72f,1));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.025f,.1f,.14f,1));
+    bool clicked = ImGui::Button(text, {width,0});
+    ImGui::PopStyleColor(4);
+    return clicked;
 }
 
-//Dockspace - fullscreen invisible host window that everything else docks into
-
-void Editor::SetupDockspace(){
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
-    ImGui::SetNextWindowViewport(vp->ID);
-
-    ImGuiWindowFlags host_flags = 
-        ImGuiWindowFlags_NoTitleBar        |
-        ImGuiWindowFlags_NoCollapse        |
-        ImGuiWindowFlags_NoResize          |
-        ImGuiWindowFlags_NoMove            |
-        ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoNavFocus        |
-        ImGuiWindowFlags_MenuBar           |
-        ImGuiWindowFlags_NoDocking;
-    
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)); // transparent — let 3D scene show through
-    ImGui::Begin("##DockSpace Host", nullptr, host_flags);
-    ImGui::PopStyleVar(3);
+void Section(const char* label) {
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, accent);
+    ImGui::SeparatorText(label);
     ImGui::PopStyleColor();
+}
 
-    RenderMenuBar();
-    ImGuiID dockspace_id = ImGui::GetID("MainDockSpace");
-    ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
+// Keep a fixed label column and give all extra width to the controls.
+void Field(const char* name) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(name);
+    ImGui::SameLine(113);
+    ImGui::SetNextItemWidth(-1);
+}
 
-    //Build default layout only on the first frame
-    //After that ImGui restores the layout from the ini file automatically
-    if(m_first_frame){
-        SetupDefaultLayout(dockspace_id);
-        m_first_frame = false;
+void Slider(const char* label, float& value, float low, float high, const char* format = "%.2f",
+            ImGuiSliderFlags flags = 0) {
+    ImGui::PushID(label);
+    Field(label);
+    ImGui::SliderFloat("##value", &value, low, high, format, flags | clampInput);
+    ImGui::PopID();
+}
+}
+
+EditorOutput Editor::OnRender(PlanetParams& planet, SphSolver& solver,
+                              std::vector<PointLight>& lights, RenderSettings& settings, Cinematic& cinema) {
+    EditorOutput out;
+    auto& io = ImGui::GetIO();
+    out.viewport = {0,0,std::max(1,int(io.DisplaySize.x)),std::max(1,int(io.DisplaySize.y))};
+    int count = solver.GetParticleCount();
+    if (cinema.Finished()) m_paused = true;
+    if (!io.WantTextInput && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+        auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+        if (pressed(ImGuiKey_F10)) m_hidden = !m_hidden;
+        if (pressed(ImGuiKey_F1)) settings.wireframe = !settings.wireframe;
+        if (pressed(ImGuiKey_P)) m_paused = !m_paused;
+        if (pressed(ImGuiKey_1)) out.play = Film::Flood;
+        if (pressed(ImGuiKey_2)) out.play = Film::Ring;
+        if (pressed(ImGuiKey_3)) out.play = Film::Collision;
+        out.stop = cinema.Active() && pressed(ImGuiKey_Backspace);
+        out.step = m_paused && pressed(ImGuiKey_N);
+        out.reset_camera = pressed(ImGuiKey_R);
+        out.polar_view = pressed(ImGuiKey_F);
+        out.fullscreen = pressed(ImGuiKey_F11);
+        out.quit = pressed(ImGuiKey_Escape);
+        out.sim_reset_requested = pressed(ImGuiKey_Space) && !io.NavVisible;
     }
-
-    ImGui::End();
+    if (m_hidden) {
+        if (m_dockId) ImGui::DockSpace(m_dockId, {}, ImGuiDockNodeFlags_KeepAliveOnly);
+    } else {
+        RenderToolbar(out, settings, count, cinema);
+        RenderStatsBar(count);
+        SetupDockspace(out);
+        if (ImGui::Begin("Inspector", nullptr, ImGuiWindowFlags_NoCollapse)) {
+            if (ImGui::BeginTabBar("##tools", ImGuiTabBarFlags_FittingPolicyScroll)) {
+                if (ImGui::BeginTabItem("Cinema")) {
+                    RenderCinema(cinema, out);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Planet")) {
+                    RenderPlanetPanel(planet, settings, out);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Water")) {
+                    RenderSimPanel(solver.GetParams(), settings, out, count, cinema.Active());
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Lights")) {
+                    RenderLightsPanel(lights, settings);
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
+            }
+        }
+        ImGui::End();
+        if (m_showValidation) RenderValidationPanel();
+        if (m_showMemoryProfiler) RenderMemoryProfiler(solver);
+    }
+    if (cinema.Finished() && !m_paused && out.seek < 0 && !out.stop && !out.sim_reset_requested)
+        out.play = cinema.Current();
+    if (out.play != Film::None || out.stop || (cinema.Active() && out.sim_reset_requested))
+        m_paused = false;
+    out.paused = m_paused;
+    out.speed = m_speed;
+    return out;
 }
 
-
-// Programmatically creates left + right sidebar layout on first launch.
-void Editor::SetupDefaultLayout(unsigned int dockspace_id) {
-    ImGui::DockBuilderRemoveNode(dockspace_id); // Clear any existing layout
-    ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace); 
-    ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->WorkSize); 
-
-    // Added left_bottom to the ID list
-    ImGuiID left, right, center, bottom, right_bottom, left_bottom;
-
-    // Carve left sidebar (22% of total width)
-    ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Left, 0.22f, &left, &center);
-    
-    // Carve right sidebar (28% remaining = ~22% of total width)
-    ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.28f, &right, &center);
-    
-    // Carve bottom stats bar (4% of remaining height)
-    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.04f, &bottom, &center);
-
-    // Carve out the bottom 40% of the right panel for the CSV Graph
-    ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.40f, &right_bottom, &right);
-
-    // --- NEW: Carve out the bottom 60% of the left panel for the Profiler ---
-    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.60f, &left_bottom, &left);
-
-    // Assign windows to regions
-    ImGui::DockBuilderDockWindow("Planet Generation", left);
-    ImGui::DockBuilderDockWindow("Architecture & Memory Profiler", left_bottom); // <--- DOCKED HERE
-    ImGui::DockBuilderDockWindow("Lights", right);
-    ImGui::DockBuilderDockWindow("Simulation", right);
-    ImGui::DockBuilderDockWindow("Scientific Validation: Hydrostatic Equilibrium", right_bottom);
-    ImGui::DockBuilderDockWindow("Stats", bottom);
-    
-    ImGui::DockBuilderFinish(dockspace_id);
+void Editor::SetupDockspace(EditorOutput& out) {
+    auto* vp = ImGui::GetMainViewport();
+    auto flags = ImGuiDockNodeFlags_PassthruCentralNode | ImGuiDockNodeFlags_NoDockingOverCentralNode;
+    ImGuiID id = ImGui::DockSpaceOverViewport(vp, flags);
+    m_dockId = id;
+    auto* node = ImGui::DockBuilderGetNode(id);
+    if (m_resetLayout || (!node->IsSplitNode() && !ImGui::FindWindowByName("Inspector") &&
+                          !ImGui::FindWindowSettingsByID(ImHashStr("Inspector")))) {
+        ImGui::DockBuilderRemoveNode(id);
+        ImGui::DockBuilderAddNode(id, ImGuiDockNodeFlags_DockSpace | flags);
+        ImGui::DockBuilderSetNodePos(id, vp->WorkPos);
+        ImGui::DockBuilderSetNodeSize(id, vp->WorkSize);
+        float fraction = std::min(.45f, 342.0f / std::max(vp->WorkSize.x,1.0f));
+        ImGuiID right = ImGui::DockBuilderSplitNode(id, ImGuiDir_Right, fraction, nullptr, nullptr);
+        ImGui::DockBuilderDockWindow("Inspector", right);
+        ImGui::DockBuilderFinish(id);
+        m_resetLayout = false;
+    }
+    if (auto* center = ImGui::DockBuilderGetCentralNode(id)) {
+        out.viewport = {int(center->Pos.x), int(vp->Size.y - center->Pos.y - center->Size.y),
+                        std::max(1,int(center->Size.x)), std::max(1,int(center->Size.y))};
+    }
 }
 
-//Menu Bar
-
-void Editor::RenderMenuBar(){
-    if(!ImGui::BeginMenuBar()) return;
-
-    if(ImGui::BeginMenu("File")){
-        if(ImGui::MenuItem("Save Parameters", "Ctrl+S")){ /*TODO: serialize to json*/}
-        if(ImGui::MenuItem("Load Parameters", "Ctrl+O")){ /*TODO: deserialize from json*/}
+void Editor::RenderToolbar(EditorOutput& out, RenderSettings& settings, int count, const Cinematic& cinema) {
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {10,9});
+    if (ImGui::BeginMainMenuBar()) {
+        if (ImGui::GetWindowWidth() > 760) {
+            auto p = ImGui::GetCursorScreenPos();
+            ImVec2 c(p.x+18, p.y + ImGui::GetFrameHeight()*.5f);
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->AddCircleFilled(c, 8, ImGui::GetColorU32(accent));
+            draw->AddEllipse(c, 14, 4, IM_COL32(195,255,246,255), -.47f, 32, 1.4f);
+            ImGui::Dummy({33,0});
+            ImGui::TextColored(accent, "PLANETARY");
+            ImGui::Separator();
+        }
+        if (ImGui::BeginMenu("View")) {
+            out.reset_camera |= ImGui::MenuItem("Reset camera","R");
+            out.polar_view |= ImGui::MenuItem("View from pole","F");
+            ImGui::MenuItem("Wireframe","F1",&settings.wireframe);
+            ImGui::MenuItem("Star field",nullptr,&settings.stars);
+            ImGui::MenuItem("Light markers",nullptr,&settings.showLights);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Reset layout")) m_resetLayout = true;
+            if (ImGui::MenuItem("Hide editor","F10")) m_hidden = true;
+            out.fullscreen |= ImGui::MenuItem("Fullscreen","F11");
+            out.quit |= ImGui::MenuItem("Exit","Esc");
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Tools")) {
+            ImGui::MenuItem("Memory profiler",nullptr,&m_showMemoryProfiler);
+            out.debug_log_requested = ImGui::MenuItem("Log five GPU frames",nullptr,false,count > 0);
+            out.export_csv_requested = ImGui::MenuItem("Export hydrostatic CSV",nullptr,false,count > 0);
+            if (ImGui::MenuItem("Graph saved CSV")) {
+                LoadCSV("hydrostatic_profile.csv");
+                m_showValidation = true;
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
-        if(ImGui::MenuItem("Exit", "Esc")){ /*TODO: signal app to quit*/}
-        ImGui::EndMenu();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {12,9});
+        out.sim_reset_requested |= PrimaryButton("Drop water", 110);
+        ImGui::SetItemTooltip(cinema.Active() ? "Stop playback and release the manual drop   [Space]"
+                                             : "Release water using the Water tab settings   [Space]");
+        if (ImGui::Button(m_paused ? "Resume" : "Pause", {78,0})) m_paused = !m_paused;
+        ImGui::SetItemTooltip("Pause or resume   [P]");
+        ImGui::BeginDisabled(!m_paused);
+        out.step |= ImGui::Button("Step");
+        ImGui::SetItemTooltip("Advance one step while paused   [N]");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(count == 0 && !cinema.Active());
+        if (cinema.Active()) out.stop |= ImGui::Button("Stop");
+        else out.clear_water = ImGui::Button("Clear");
+        ImGui::EndDisabled();
+        if (ImGui::GetWindowWidth() > 840) {
+            ImGui::SetNextItemWidth(84);
+            int speed = m_speed == 1 ? 2 : (m_speed == .5f ? 1 : 0);
+            if (ImGui::Combo("##speed", &speed, "0.25x\0" "0.5x\0" "1x\0")) m_speed = .25f * (1 << speed);
+        }
+        if (cinema.Active() && ImGui::GetWindowWidth() > 1020) {
+            ImGui::Separator();
+            ImGui::TextColored(accent,"%s   %02d / %02d s", Cinematic::Info(cinema.Current()).title,
+                               int(cinema.Time()), int(Cinematic::Info(cinema.Current()).duration));
+        }
+        ImGui::PopStyleVar();
+        ImGui::EndMainMenuBar();
     }
-
-    if(ImGui::BeginMenu("View")){ 
-        if(ImGui::MenuItem("Reset Camera", "R")){/*TODO*/}
-        if(ImGui::MenuItem("Toggle Wireframe", "F1")){/*TODO*/}
-        if(ImGui::MenuItem("Memory Profiler", nullptr, m_showMemoryProfiler)) { m_showMemoryProfiler = !m_showMemoryProfiler; }
-        ImGui::EndMenu();
-    }
-
-    if(ImGui::BeginMenu("Simulation")){
-        if(ImGui::MenuItem("Drop Water", "Space")){/*TODO*/}
-        if(ImGui::MenuItem("Reset Simulation")){/*TODO*/}
-        ImGui::EndMenu();
-    }
-    
-
-    ImGui::EndMenuBar();
+    ImGui::PopStyleVar();
 }
 
-//Planet regeneration panel
-
-void Editor::RenderPlanetPanel(PlanetParams& params, EditorOutput& output){
-    ImGui::Begin("Planet Generation");
-
-    ImGui::SeparatorText("Geometry");
-
-    //Seed - int, use InputInt for precise control
-    int seed = static_cast<int>(params.seed);
-    if(ImGui::InputInt("Seed", &seed)){
-        params.seed = static_cast<uint32_t>(std::max(0, seed)); //Prevent negative seeds
-    }
-    ImGui::SameLine();
-
-    if(ImGui::Button("Random")){
-        params.seed = static_cast<uint32_t>(rand());
-    }
-
-    //Subdivisions: 1-8. more  than 7 is approx. 327k triangles - warn the user
-    ImGui::SliderInt("Subdivisions", &params.subdivisions, 1, 7);
-    if(params.subdivisions >= 7){
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.1f, 1.0f), "Warning: %d = %d triangles", params.subdivisions, 20 * (1 << (2 * params.subdivisions)));
-    }
-
-    ImGui::SeparatorText("Terrain Noise");
-
-    ImGui::SliderFloat("Amplitude", &params.amplitude, 0.0f, 0.5f, "%.3f");
-    ImGui::SliderFloat("Frequency", &params.frequency, 0.1f, 8.0f, "%.2f");
-    ImGui::SliderInt("Octaves", &params.octaves, 1, 10);
-    ImGui::SliderFloat("Sea Level", &params.sea_level, 0.0f, 0.3f, "%.3f");
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    //Full-width generator buttonin a distinct color to draw attention
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.45f, 0.18f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.58f, 0.24f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.30f, 0.70f, 0.30f, 1.0f));
-    if(ImGui::Button("Regenerate Planet", ImVec2(-1.0f, 0.0f))){
-        output.planet_regen_requested = true;
-    }
-    ImGui::PopStyleColor(3);
-
-    ImGui::End();
-}
-
-//Lights panel
-void Editor::RenderLightsPanel(std::vector<PointLight>& point_lights){
-    ImGui::Begin("Lights");
-
-    // "Add Light" button at the top
-    if(ImGui::Button("+ Add Light", ImVec2(-1.0f, 0.0f))){
-        PointLight new_light;
-        new_light.name = "Light " + std::to_string(point_lights.size());
-        //Offset new light slightly so they don't all stack
-        new_light.position = {3.0f + point_lights.size() * 0.5f, 3.0f,0.0f};
-        point_lights.push_back(new_light);
-    }
-
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    int remove_index = -1; // Track which light to remove after the loop
-
-    for(int i = 0; i < static_cast<int>(point_lights.size()); i++){
-        ImGui::PushID(i); // Ensure unique ID for each light's controls
-        bool is_selected = point_lights[i].selected;
-
-        //Highlight the selected lights header with a tinted color
-        if(is_selected){
-            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.18f, 0.35f, 0.58f, 0.7f));
-            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.22f, 0.42f, 0.68f, 0.9f));
+void Editor::RenderCinema(Cinematic& cinema, EditorOutput& out) {
+    Section("Play a simulation");
+    const char* captions[] = {"One sphere over the pole", "A rotating belt falls inward", "Two opposing wave fronts"};
+    for (int i = 0; i < 3; ++i) {
+        Film film = static_cast<Film>(i+1);
+        const auto& f = Cinematic::Info(film);
+        auto p = ImGui::GetCursorScreenPos();
+        float w = ImGui::GetContentRegionAvail().x;
+        ImGui::PushID(i);
+        if (ImGui::InvisibleButton("##play", {w, 69})) out.play = film;
+        auto* d = ImGui::GetWindowDrawList();
+        bool active = cinema.Current() == film, hover = ImGui::IsItemHovered();
+        auto col = ImGui::GetColorU32(accent);
+        d->AddRectFilled(p,{p.x+w,p.y+69},ImGui::GetColorU32(hover ? ImGuiCol_ButtonHovered :
+                          active ? ImGuiCol_Header : ImGuiCol_FrameBg),6);
+        if (active) d->AddRectFilled(p,{p.x+3,p.y+69},col,2);
+        ImVec2 c(p.x+33,p.y+35);
+        d->AddCircleFilled(c, 14, IM_COL32(46,112,144,255),32);
+        d->AddCircleFilled({c.x-3,c.y+3},11,IM_COL32(22,57,88,255),32);
+        if (film == Film::Ring) d->AddEllipse(c,24,7,col,-.44f,40,2.5f);
+        else if (film == Film::Flood) d->AddCircleFilled({c.x,c.y-21},6,col);
+        else for (int sign : {-1,1}) d->AddCircleFilled({c.x+sign*20,c.y},5,col);
+        d->AddText({p.x+65,p.y+12},ImGui::GetColorU32(ImGuiCol_Text),f.title);
+        d->AddText({p.x+65,p.y+37},IM_COL32(175,203,221,255),captions[i]);
+        if (w > 270) {
+            char duration[12];
+            snprintf(duration,sizeof(duration),"%ds",int(f.duration));
+            d->AddText({p.x+w-43,p.y+37},IM_COL32(175,203,221,255),duration);
+            d->AddTriangleFilled({p.x+w-33,p.y+15},{p.x+w-33,p.y+27},{p.x+w-23,p.y+21},col);
         }
-
-        //Prefix the label with a colored dot as a visual indicator
-        std::string label = (is_selected ? "  [*] " : "   o  ") + point_lights[i].name;
-
-        // Default-open the header if this light is selected
-        ImGuiTreeNodeFlags flags = is_selected ? ImGuiTreeNodeFlags_DefaultOpen : 0;
-
-        bool open = ImGui::CollapsingHeader(label.c_str(), flags);
-
-        if(is_selected) ImGui::PopStyleColor(2);
-
-        //Clicking header slects this light (and deselects others)
-        if(ImGui::IsItemClicked()){
-            for(auto& l : point_lights) l.selected = false;
-            point_lights[i].selected = true;
-        }
-
-        if (open) {
-            ImGui::Indent(8.0f);
-
-            // Position: DragFloat3 is the most natural for 3D coordinates
-            // Each unit of drag = 0.05 world units
-            ImGui::DragFloat3("Position", &point_lights[i].position.x, 0.05f, -20.0f, 20.0f);
-
-            // Color picker (compact swatch + RGB inputs)
-            ImGui::ColorEdit3("Color", &point_lights[i].color.r);
-
-            ImGui::SliderFloat("Intensity", &point_lights[i].intensity, 0.0f, 10.0f, "%.2f");
-
-            if (is_selected) {
-                ImGui::Spacing();
-                ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.35f, 1.0f),
-                                   "SELECTED   |   Hold G + drag mouse to move");
-            }
-
-            ImGui::Spacing();
-            ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.55f, 0.12f, 0.12f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.70f, 0.18f, 0.18f, 1.0f));
-            if (ImGui::SmallButton("Delete")) {
-                remove_index = i;
-            }
-            ImGui::PopStyleColor(2);
-
-            ImGui::Unindent(8.0f);
-        }
-
-        ImGui::Spacing();
+        ImGui::SetItemTooltip("Play %s   [%d]", f.title, i+1);
         ImGui::PopID();
     }
-
-    // Perform removal outside the iteration loop to avoid iterator invalidation
-    if (remove_index >= 0) {
-        point_lights.erase(point_lights.begin() + remove_index);
+    if (cinema.Active()) {
+        auto& f = Cinematic::Info(cinema.Current());
+        Section("Timeline");
+        ImGui::TextColored(accent,"%s",cinema.Phase());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.1f / %.0f seconds",cinema.Time(),f.duration);
+        float cursor = cinema.Time();
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::SliderFloat("##timeline",&cursor,0,f.duration,"%.2f s",clampInput)) {
+            out.seek = cursor;
+            m_paused = true;
+        }
+        if (ImGui::Button("Reveal")) out.seek = f.release;
+        ImGui::SameLine();
+        if (ImGui::Button("Impact")) out.seek = f.impact;
+        ImGui::SameLine();
+        if (ImGui::Button("Aftermath")) out.seek = f.settle;
+        ImGui::Spacing();
+        ImGui::Checkbox("Cinematic camera", &cinema.followCamera);
+        if (PrimaryButton("Replay",ImGui::GetContentRegionAvail().x*.5f)) out.play = cinema.Current();
+        ImGui::SameLine();
+        if (ImGui::Button("Stop", {-1,0})) out.stop = true;
     }
-
-    ImGui::End();
-    
+    Section("Controls");
+    ImGui::TextDisabled("1   2   3      Play a sequence");
+    ImGui::TextDisabled("P               Pause or resume");
+    ImGui::TextDisabled("N               Step while paused");
+    ImGui::TextDisabled("F10            Hide or show editor");
+    ImGui::TextDisabled("Backspace    Stop and clear water");
+    ImGui::Spacing();
+    ImGui::TextWrapped("Drag or scroll to take over the camera. Use the Water tab for individual drops.");
 }
 
-void Editor::RenderSimPanel(SphParams& params, EditorOutput& output, float kineticEnergy, int particleCount) {
-    ImGui::Begin("Simulation");
+void Editor::RenderPlanetPanel(PlanetParams& planet, RenderSettings& settings, EditorOutput& out) {
+    if (!m_editing) m_draft = planet;
+    auto& p = m_draft;
+    Section("Terrain");
+    if (ImGui::Button("Earthlike")) p = PlanetParams{};
+    ImGui::SameLine();
+    if (ImGui::Button("Islands")) p = {87,6,.074f,2.3f,6,.078f};
+    ImGui::SameLine();
+    if (ImGui::Button("Alpine")) p = {58,6,.14f,1.05f,7,.054f};
 
-    ImGui::SeparatorText("Fluid Properties");
-    ImGui::SliderInt("Spawn Count", &params.spawn_count, 1000, 60000); 
-    ImGui::SliderFloat("Radius", &params.smoothing_radius, 0.05f, 0.5f, "%.3f");
-    ImGui::SliderFloat("Target Density", &params.target_density, 100.0f, 2000.0f, "%.1f");
-    ImGui::SliderFloat("Pressure", &params.pressure_multiplier, 0.0f, 2000.0f, "%.1f");
-    ImGui::SliderFloat("Viscosity", &params.viscosity, 0.00f, 0.2f, "%.3f");
-    ImGui::SliderFloat("Gravity", &params.gravity, -20.0f, 0.0f, "%.2f");
-    //ImGui::SliderFloat("Wall Damping", &params.collision_damping, 0.1f, 1.0f, "%.2f");
-
-    ImGui::Spacing();
-    ImGui::SeparatorText("State");
-    ImGui::Text("Particles:      %d", particleCount);
-
-    ImGui::Spacing();
-    
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.45f, 0.18f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.58f, 0.24f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.30f, 0.70f, 0.30f, 1.0f));
-    if (ImGui::Button("Drop Water", ImVec2(-1.0f, 0.0f))) {
-        output.sim_reset_requested = true;
+    int seed = static_cast<int>(p.seed);
+    Field("Seed");
+    ImGui::SetNextItemWidth(-86);
+    if (ImGui::InputInt("##seed", &seed, 0)) p.seed = std::max(0,seed);
+    ImGui::SameLine();
+    if (ImGui::Button("Shuffle", {-1,0})) p.seed = rand();
+    Field("Detail");
+    ImGui::SliderInt("##detail",&p.subdivisions,1,7,"%d",clampInput);
+    Slider("Relief",p.amplitude,0,.5f,"%.3f");
+    Slider("Frequency",p.frequency,.1f,8);
+    Field("Octaves");
+    ImGui::SliderInt("##octaves",&p.octaves,1,10,"%d",clampInput);
+    Slider("Basin floor",p.sea_level,0,.3f,"%.3f");
+    m_editing = p != planet;
+    ImGui::TextDisabled("%d triangles%s",20 << (2*p.subdivisions), m_editing ? "    /    Unapplied changes" : "");
+    if (PrimaryButton("Apply terrain", -1)) {
+        planet = p;
+        m_editing = false;
+        out.planet_regen_requested = true;
     }
-    ImGui::PopStyleColor(3);
-
-    ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.45f, 0.18f, 0.18f, 1.0f)); // Red button
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.58f, 0.24f, 0.24f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.70f, 0.30f, 0.30f, 1.0f));
-    if (ImGui::Button("Log GPU State to Console", ImVec2(-1.0f, 0.0f))) {
-        output.debug_log_requested = true;
+    Section("Environment");
+    Slider("Atmosphere",settings.atmosphere,0,2);
+    Slider("Clouds",settings.clouds,0,1);
+    ImGui::Checkbox("Stars",&settings.stars);
+    ImGui::SameLine();
+    ImGui::Checkbox("Wireframe",&settings.wireframe);
+    Section("Camera");
+    if (ImGui::Button("Reset   R")) out.reset_camera = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Polar view   F")) out.polar_view = true;
+}
+void Editor::RenderSimPanel(SphParams& params, RenderSettings& settings, EditorOutput& out, int count, bool playing) {
+    Section("Liquid surface");
+    Field("Tint");
+    ImGui::ColorEdit3("##water", &settings.waterColor.r, ImGuiColorEditFlags_NoInputs);
+    Slider("Waves",settings.waves,0,2);
+    Slider("Clarity",settings.clarity,.15f,3);
+    Slider("Refraction",settings.refraction,0,2);
+    Slider("Drop size",settings.surfaceRadius,.35f,1.1f);
+    ImGui::SetItemTooltip("Visual radius only. The solver uses the kernel radius below.");
+    Section("Simulation");
+    if (playing) {
+        ImGui::TextWrapped("Stop the cinematic to edit the drop and solver.");
+        return;
     }
-
-    ImGui::PopStyleColor(3);
-
-    ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.18f, 0.35f, 0.58f, 1.0f)); // Blue button
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.46f, 0.74f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.28f, 0.56f, 1.00f, 1.00f));
-    if (ImGui::Button("Export Hydrostatic CSV", ImVec2(-1.0f, 0.0f))) {
-        output.export_csv_requested = true;
+    Field("Next drop");
+    int mode = static_cast<int>(params.shape);
+    if (ImGui::Combo("##pattern", &mode, "Global rain\0Polar block\0Sphere\0Water ring\0Opposing spheres\0"))
+        params.shape = static_cast<WaterShape>(mode);
+    Field("Particles");
+    ImGui::SliderInt("##spawn",&params.spawn_count,1000,60000,"%d",clampInput);
+    ImGui::TextDisabled("%d active   /   %d on next drop", count, params.spawn_count);
+    Slider("Gravity",params.gravity,-20,0);
+    Slider("Viscosity",params.viscosity,0,.2f,"%.3f");
+    Slider("Bounce",params.collision_damping,0,1);
+    if (ImGui::CollapsingHeader("Solver settings")) {
+        Slider("Kernel",params.smoothing_radius,.02f,.5f,"%.3f");
+        Slider("Density",params.target_density,100,2000,"%.0f");
+        Slider("Pressure",params.pressure_multiplier,0,2000,"%.3f",ImGuiSliderFlags_Logarithmic);
     }
-    ImGui::PopStyleColor(3);
-
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0.48f, 0.18f, 0.58f, 1.0f)); // Purple button
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.64f, 0.24f, 0.74f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.80f, 0.28f, 1.00f, 1.00f));
-    if (ImGui::Button("Graph Exported CSV", ImVec2(-1.0f, 0.0f))) {
-        LoadCSV("hydrostatic_profile.csv");
-        m_showValidation = true;
-    }
-    ImGui::PopStyleColor(3);
+    ImGui::TextWrapped("Press Space to release the selected formation. For a guided camera and slow motion, use Cinema.");
+    if (ImGui::Button("Polar view   F", {-1,0})) out.polar_view = true;
+}
 
-    ImGui::End();
+void Editor::RenderLightsPanel(std::vector<PointLight>& lights, RenderSettings& settings) {
+    Section("Point lights");
+    ImGui::Checkbox("Show markers", &settings.showLights);
+    ImGui::BeginDisabled(lights.size() >= 8);
+    if (ImGui::Button("+ Add light", {-1,0})) {
+        for (auto& l : lights) l.selected = false;
+        PointLight light;
+        light.position = {-.8f + .25f*lights.size(), .9f, 1.35f};
+        light.name = "Light " + std::to_string(m_nextLight++);
+        light.selected = true;
+        lights.push_back(light);
+    }
+    ImGui::EndDisabled();
+
+    int remove = -1;
+    for (int i = 0; i < static_cast<int>(lights.size()); ++i) {
+        auto& l = lights[i];
+        ImGui::PushID(i);
+        if (ImGui::Selectable(l.name.c_str(), l.selected)) {
+            for (auto& other : lights) other.selected = false;
+            l.selected = true;
+        }
+        if (l.selected || lights.size() == 1) {
+            Field("Position");
+            ImGui::DragFloat3("##position",&l.position.x,.025f,-20,20,"%.2f",clampInput);
+            Field("Color");
+            ImGui::ColorEdit3("##color",&l.color.r,ImGuiColorEditFlags_NoInputs);
+            Slider("Intensity",l.intensity,0,10);
+            if (ImGui::SmallButton("Remove")) remove = i;
+        }
+        ImGui::PopID();
+    }
+    if (remove >= 0) lights.erase(lights.begin()+remove);
+    ImGui::Spacing();
+    ImGui::TextWrapped("Select a light, then hold G and move the mouse over the scene to reposition it.");
 }
 
 void Editor::LoadCSV(const std::string& filepath) {
@@ -648,74 +703,60 @@ void Editor::RenderMemoryProfiler(SphSolver& solver) {
     ImGui::End();
 }
 
-// Stats bar — thin bottom panel, no title bar, just live numbers
-
-
-void Editor::RenderStatsBar(float fps, int particleCount) {
-    ImGui::Begin("Stats");
-    
-    // --- MEMORY PROFILER ---
-    size_t ramUsageMB = 0;
+void Editor::RenderStatsBar(int count) {
+    auto* vp = ImGui::GetMainViewport();
+    auto flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings |
+                 ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking;
+    if (ImGui::BeginViewportSideBar("##status",vp,ImGuiDir_Down,32,flags)) {
+        ImGui::SetCursorPos({14,7});
+        ImGui::TextColored(m_paused ? ImVec4(1,.73f,.37f,1) : accent, m_paused ? "PAUSED" : "LIVE");
+        ImGui::SameLine(96);
+        ImGui::Text("%.0f fps     %d particles",ImGui::GetIO().Framerate,count);
+        if (vp->Size.x > 930) {
+            ImGui::SameLine(314);
+            ImGui::TextDisabled("Drag to orbit     Scroll to zoom     R  Reset     P  Pause     F10  Hide editor");
+        }
 #ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS pmc;
-    // Ask the Windows Kernel for the physical RAM this process is holding
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
-        ramUsageMB = pmc.WorkingSetSize / (1024 * 1024); // Convert Bytes to MB
-    }
+        if (vp->Size.x > 1120) {
+            PROCESS_MEMORY_COUNTERS pmc{};
+            if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+                ImGui::SameLine(vp->Size.x - 206);
+                ImGui::TextDisabled("%zu MB RAM     OpenGL 4.6", pmc.WorkingSetSize / (1024 * 1024));
+            }
+        }
 #endif
-
-    ImGui::Text("FPS: %.1f   |   Particles: %d   |   RAM: %zu MB   |   OpenGL 4.6", 
-                fps, particleCount, ramUsageMB);
-                
+    }
     ImGui::End();
 }
 
-// Theme — a clean dark editor palette. Not the default ImGui dark.
 void Editor::ApplyTheme() {
     ImGuiStyle& s = ImGui::GetStyle();
-
-    s.WindowRounding   = 4.0f;
-    s.FrameRounding    = 3.0f;
-    s.ScrollbarRounding = 3.0f;
-    s.GrabRounding     = 3.0f;
-    s.TabRounding      = 3.0f;
-    s.WindowBorderSize = 1.0f;
-    s.FrameBorderSize  = 0.0f;
-    s.ItemSpacing      = ImVec2(8.0f, 5.0f);
-    s.FramePadding     = ImVec2(6.0f, 4.0f);
-
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_Text]                  = ImVec4(0.90f, 0.90f, 0.95f, 1.00f);
-    c[ImGuiCol_TextDisabled]          = ImVec4(0.45f, 0.45f, 0.52f, 1.00f);
-    c[ImGuiCol_WindowBg]              = ImVec4(0.10f, 0.10f, 0.13f, 1.00f);
-    c[ImGuiCol_ChildBg]               = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    c[ImGuiCol_PopupBg]               = ImVec4(0.12f, 0.12f, 0.15f, 1.00f);
-    c[ImGuiCol_Border]                = ImVec4(0.25f, 0.25f, 0.32f, 1.00f);
-    c[ImGuiCol_FrameBg]               = ImVec4(0.16f, 0.16f, 0.20f, 1.00f);
-    c[ImGuiCol_FrameBgHovered]        = ImVec4(0.20f, 0.20f, 0.26f, 1.00f);
-    c[ImGuiCol_FrameBgActive]         = ImVec4(0.24f, 0.24f, 0.32f, 1.00f);
-    c[ImGuiCol_TitleBg]               = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    c[ImGuiCol_TitleBgActive]         = ImVec4(0.12f, 0.22f, 0.38f, 1.00f);
-    c[ImGuiCol_MenuBarBg]             = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    c[ImGuiCol_ScrollbarBg]           = ImVec4(0.08f, 0.08f, 0.10f, 1.00f);
-    c[ImGuiCol_ScrollbarGrab]         = ImVec4(0.25f, 0.25f, 0.32f, 1.00f);
-    c[ImGuiCol_ScrollbarGrabHovered]  = ImVec4(0.32f, 0.32f, 0.40f, 1.00f);
-    c[ImGuiCol_CheckMark]             = ImVec4(0.28f, 0.56f, 1.00f, 1.00f);
-    c[ImGuiCol_SliderGrab]            = ImVec4(0.28f, 0.56f, 1.00f, 1.00f);
-    c[ImGuiCol_SliderGrabActive]      = ImVec4(0.37f, 0.66f, 1.00f, 1.00f);
-    c[ImGuiCol_Button]                = ImVec4(0.18f, 0.35f, 0.60f, 1.00f);
-    c[ImGuiCol_ButtonHovered]         = ImVec4(0.24f, 0.46f, 0.74f, 1.00f);
-    c[ImGuiCol_ButtonActive]          = ImVec4(0.28f, 0.56f, 1.00f, 1.00f);
-    c[ImGuiCol_Header]                = ImVec4(0.18f, 0.35f, 0.58f, 0.70f);
-    c[ImGuiCol_HeaderHovered]         = ImVec4(0.24f, 0.46f, 0.74f, 1.00f);
-    c[ImGuiCol_HeaderActive]          = ImVec4(0.28f, 0.56f, 1.00f, 1.00f);
-    c[ImGuiCol_Tab]                   = ImVec4(0.12f, 0.12f, 0.15f, 1.00f);
-    c[ImGuiCol_TabHovered]            = ImVec4(0.24f, 0.46f, 0.74f, 1.00f);
-    c[ImGuiCol_TabActive]             = ImVec4(0.18f, 0.35f, 0.58f, 1.00f);
-    c[ImGuiCol_TabUnfocused]          = ImVec4(0.10f, 0.10f, 0.13f, 1.00f);
-    c[ImGuiCol_TabUnfocusedActive]    = ImVec4(0.14f, 0.27f, 0.44f, 1.00f);
-    c[ImGuiCol_DockingPreview]        = ImVec4(0.28f, 0.56f, 1.00f, 0.55f);
-    c[ImGuiCol_DockingEmptyBg]        = ImVec4(0.06f, 0.06f, 0.08f, 1.00f);
-    c[ImGuiCol_Separator]             = ImVec4(0.25f, 0.25f, 0.32f, 1.00f);
-    c[ImGuiCol_SeparatorHovered]      = ImVec4(0.28f, 0.56f, 1.00f, 0.80f);
+    s.WindowRounding = 6;
+    s.FrameRounding = 5;
+    s.PopupRounding = 5;
+    s.ScrollbarRounding = 5;
+    s.ScrollbarSize = 10;
+    s.GrabRounding = 4;
+    s.GrabMinSize = 9;
+    s.TabRounding = 4;
+    s.WindowPadding = {15,12};
+    s.ItemSpacing = {9,8};
+    s.FramePadding = {9,5};
+    s.SeparatorTextPadding = {0,4};
+    auto* c = s.Colors;
+    c[ImGuiCol_Text] = {.9f,.94f,.99f,1};
+    c[ImGuiCol_TextDisabled] = {.58f,.67f,.76f,1};
+    c[ImGuiCol_WindowBg] = {.056f,.084f,.13f,1};
+    c[ImGuiCol_MenuBarBg] = c[ImGuiCol_TitleBg] = {.04f,.064f,.105f,1};
+    c[ImGuiCol_PopupBg] = c[ImGuiCol_TitleBgActive] = {.081f,.12f,.17f,1};
+    c[ImGuiCol_Border] = c[ImGuiCol_Separator] = {.16f,.215f,.29f,1};
+    c[ImGuiCol_FrameBg] = c[ImGuiCol_Tab] = c[ImGuiCol_TabUnfocused] = {.10f,.15f,.215f,1};
+    c[ImGuiCol_Button] = c[ImGuiCol_FrameBgHovered] = {.14f,.22f,.30f,1};
+    c[ImGuiCol_TabActive] = c[ImGuiCol_TabUnfocusedActive] = c[ImGuiCol_Header] = {.09f,.30f,.35f,1};
+    c[ImGuiCol_HeaderHovered] = c[ImGuiCol_TabHovered] = c[ImGuiCol_ButtonHovered] = {.15f,.39f,.45f,1};
+    c[ImGuiCol_FrameBgActive] = c[ImGuiCol_HeaderActive] = c[ImGuiCol_ButtonActive] = {.10f,.33f,.39f,1};
+    c[ImGuiCol_CheckMark] = c[ImGuiCol_SeparatorHovered] = accent;
+    c[ImGuiCol_SliderGrab] = {.07f,.48f,.5f,1};
+    c[ImGuiCol_SliderGrabActive] = {.10f,.58f,.57f,1};
+    c[ImGuiCol_DockingPreview] = {.19f,.82f,.78f,.45f};
 }

@@ -6,7 +6,7 @@
 #include <glm/trigonometric.hpp>
 
 Camera::Camera(int width, int height)
-    : m_target(0.0f, 0.0f, 0.0f), m_radius(4.0f), m_pitch(0.0f), m_yaw(0.0f),
+    : m_target(0.0f, 0.0f, 0.0f), m_radius(3.65f), m_pitch(24.0f), m_yaw(-12.0f),
       m_screen_width(width), m_screen_height(height) {}
 
 glm::mat4 Camera::GetViewMatrix() const {
@@ -41,8 +41,7 @@ void Camera::ProcessMouseMovement(float x_offset, float y_offset) {
 }
 
 void Camera::ProcessMouseScroll(float y_offset) {
-  const float zoom_speed = 0.5f;
-  m_radius -= y_offset * zoom_speed;
+  m_radius *= std::exp(-0.105f * y_offset);
 
   // clamp the zoom so we dont phase through the planet
   if (m_radius < 1.2f)

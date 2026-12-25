@@ -11,6 +11,11 @@ GraphicsContext::GraphicsContext(const std::string& title, int width, int height
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 
+    SDL_Rect desktop{};
+    if (SDL_GetDisplayUsableBounds(0, &desktop) == 0) {
+        width = SDL_min(width, desktop.w * 95 / 100);
+        height = SDL_min(height, desktop.h * 90 / 100);
+    }
     m_window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, 
                                 SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!m_window) throw std::runtime_error("Failed to create SDL window");

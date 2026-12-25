@@ -13,7 +13,11 @@ public:
     ~SphSolver();
 
     void Update(float dt, const PlanetParams& planetParams);
-    void Reset();
+    void Reset(const PlanetParams& planet = {});
+    // Fraction of the last fixed simulation step visible in a slow-motion shot.
+    float interpolation = 1.0f;
+    float opacity = 1.0f;
+    void Clear() { m_isSpawned = false; m_params.active_particle_count = 0; m_particles.clear(); }
     void TriggerLogging() { if (m_logFramesRemaining <= 0) m_logFramesRemaining = 5; }
     void ExportHydrostaticCSV();
 
@@ -27,7 +31,8 @@ public:
     unsigned int GetOffsetSSBO() const { return m_spatial_offsetSSBO; }
 
 private:
-    void InitializeParticles();
+    void InitializeParticles(const PlanetParams& planet);
+    void InitializeFormation(float terrainRadius);
     void SetupBuffers();
     void WriteLogFrame();
 

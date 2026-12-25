@@ -3,7 +3,7 @@
 
 Scene::Scene(int viewportWidth, int viewportHeight) : m_camera(viewportWidth, viewportHeight) {
     m_lights.push_back(PointLight{
-        .position  = {3.0f, 4.0f, 2.0f},
+        .position  = {2.6f, 4.0f, 2.8f},
         .color     = {1.0f, 0.95f, 0.88f},
         .intensity = 3.0f,
         .selected  = false,
